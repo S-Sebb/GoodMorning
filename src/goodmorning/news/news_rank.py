@@ -53,15 +53,15 @@ _AI_RESEARCH_RE = re.compile(
 )
 _AI_SAFETY_RE = re.compile(
     terms(
-        r"safety|security|vulnerabilit\w*|cyberattack\w*|data breach|alignment|misconduct|copyright|lawsuit|antitrust|regulat\w*|export controls?",
-        r"安全|漏洞|网络攻击|数据泄露|对齐|版权|诉讼|反垄断|监管|出口管制",
+        r"safety|security|vulnerabilit\w*|cyber\w*|breach\w*|hack\w*|steals?|stolen|sabotag\w*|leak\w*|alignment|misconduct|copyright|lawsuit|antitrust|regulat\w*|export controls?",
+        r"安全|漏洞|网络攻击|数据泄露|泄露|黑客|窃取|破坏|对齐|版权|诉讼|反垄断|监管|出口管制",
     ),
     re.IGNORECASE,
 )
 _AI_INDUSTRY_RE = re.compile(
     terms(
-        r"acquisition|merger|funding|investment|valuation|data centres?|data centers?|chip ban|compute infrastructure",
-        r"收购|并购|融资|投资|估值|数据中心|芯片禁令",
+        r"acquisit\w*|merger\w*|funding|funded|investment\w*|invests?|valuation|data[- ]centres?|data[- ]centers?|chip ban|compute infrastructure|public[- ]private|ipo|semiconductors?",
+        r"收购|并购|融资|投资|估值|数据中心|芯片禁令|上市|半导体|公私合作",
     ),
     re.IGNORECASE,
 )
@@ -83,18 +83,48 @@ _AI_MARKETING_RE = re.compile(
 _AI_SHOW_HN_RE = re.compile(r"^show hn\b", re.IGNORECASE)
 _MAJOR_CONFLICT_RE = re.compile(
     terms(
-        r"(?<!trade )(?<!trade-)war|invasion|ceasefire|peace deal|missile\w*|airstrikes?|nuclear|hurricane|earthquake|wildfires?|Ebola|pandemic|epidemic|outbreak|famine|mass casualties",
-        r"(?<!贸易)战争|入侵|停火|和平协议|导弹|空袭|核武|核电|飓风|台风|地震|山火|埃博拉|疫情|饥荒|伤亡",
+        r"(?<!trade )(?<!trade-)war|invasion|ceasefire|peace deal|missile\w*|airstrikes?|nuclear|hurricane|earthquake|wildfires?|storm\w*|flood\w*|snow\w*|blizzard\w*|fire\w*|blaze\w*|evacuat\w*|attack\w*|Ebola|pandemic|epidemic|outbreak|famine|mass casualties",
+        r"(?<!贸易)战争|入侵|停火|和平协议|导弹|空袭|核武|核电|飓风|台风|地震|山火|风暴|暴雨|洪水|暴雪|火灾|撤离|袭击|埃博拉|疫情|饥荒|伤亡",
     ),
     re.IGNORECASE,
 )
 _MAJOR_PUBLIC_AFFAIRS_RE = re.compile(
     terms(
-        r"elections?|by[- ]elections?|government|parliament|prime minister|president|supreme court|international law|sanctions|tariffs?|trade war|budget|tax break|interest rates?|central bank|NHS|healthcare|mental health review|legislation|national security",
-        r"选举|大选|政府|国务院|议会|国会|人大|总理|总统|国家主席|最高法院|国际法|制裁|关税|贸易战|预算|减税|利率|央行|医保|医疗|立法|国家安全",
+        r"elections?|by[- ]elections?|government|parliament|prime minister|president|supreme court|court\w*|international law|sanctions|tariffs?|trade war|budget|tax break|interest rates?|central bank|NHS|healthcare|hospital\w*|mental health review|legislation|national security|strike\w*|energy bills?|utility bills?|housing|workers?|diplomatic|consular|embassy|arrest\w*|espionage|intelligence|rail|transit",
+        r"选举|大选|政府|国务院|议会|国会|人大|总理|总统|国家主席|最高法院|法院|国际法|制裁|关税|贸易战|预算|减税|利率|央行|医保|医疗|医院|立法|国家安全|罢工|能源账单|住房|外交|领事|使馆|逮捕|间谍|情报",
     ),
     re.IGNORECASE,
 )
+_SOCIAL_VIDEO_DOMAINS = frozenset(
+    {
+        "youtube.com",
+        "youtu.be",
+        "m.youtube.com",
+        "twitter.com",
+        "x.com",
+        "mobile.twitter.com",
+        "xcancel.com",
+        "nitter.net",
+        "reddit.com",
+        "old.reddit.com",
+        "tiktok.com",
+        "instagram.com",
+        "facebook.com",
+        "threads.net",
+        "imgur.com",
+    }
+)
+CONTEXT_BONUS_CAP = 2
+SUMMARY_SIGNAL_LIMIT = 240
+
+
+def _hostname(url):
+    try:
+        return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
 _MAJOR_ENTERTAINMENT_RE = re.compile(
     terms(
         r"actor|singer|celebrity|prince harry|duke of sussex|memoir|last dancer|punk turns|football|premier league",
@@ -142,20 +172,31 @@ def source_genre(source):
 def importance(story):
     title = story["title"].casefold()
     relevant = story["section"] != "ai" or ai_relevance(story)
+    # Trim each source excerpt to a concise leading snippet so verbose
+    # multi-paragraph RSS descriptions do not outweigh 1-sentence feeds.
     summary = " ".join(
-        s for source in story["sources"] if (s := source.get("summary", ""))
+        s[:SUMMARY_SIGNAL_LIMIT]
+        for source in story["sources"]
+        if (s := source.get("summary", ""))
     )
-    reasons, score = [], 0
+    reasons, score, context_bonus = [], 0, 0
 
     def signal(pattern, weight, reason, title_only=False):
-        nonlocal score
+        nonlocal score, context_bonus
         if pattern.search(title):
             score += weight
             reasons.append(reason)
             return True
         if not title_only and summary and pattern.search(summary):
-            score += weight if weight < 0 else min(weight, 2)
-            reasons.append(reason if weight < 0 else "context_" + reason)
+            if weight < 0:
+                score += weight
+                reasons.append(reason)
+            else:
+                bonus = min(weight, CONTEXT_BONUS_CAP - context_bonus)
+                if bonus > 0:
+                    score += bonus
+                    context_bonus += bonus
+                reasons.append("context_" + reason)
             return True
         return False
 
@@ -168,7 +209,7 @@ def importance(story):
             reasons.append("model_or_tool_release")
         signal(_AI_RESEARCH_RE, 5, "research_or_capability")
         signal(_AI_SAFETY_RE, 7, "safety_security_or_governance")
-        signal(_AI_INDUSTRY_RE, 4, "industry_or_infrastructure")
+        signal(_AI_INDUSTRY_RE, 5, "industry_or_infrastructure")
         signal(
             _AI_ROUNDUP_RE, -8, "roundup_not_a_specific_development", title_only=True
         )
@@ -207,9 +248,30 @@ def importance(story):
     if priority:
         reasons.append("configured_editorial_priority")
     points = max((source.get("points", 0) for source in story["sources"]), default=0)
-    if points >= 100:
+    is_show_hn = bool(_AI_SHOW_HN_RE.search(title))
+    if points >= 500 and not is_show_hn:
+        score += 3
+        reasons.append("high_discussion_interest_not_verification")
+    elif points >= 200 and not is_show_hn:
+        score += 2
+        reasons.append("discussion_interest_not_verification")
+    elif points >= 100:
         score += 1
         reasons.append("discussion_interest_not_verification")
+    is_discovery_only = bool(story["sources"]) and all(
+        source.get("via") == "hn" or source.get("role") == "discovery"
+        for source in story["sources"]
+    )
+    if is_discovery_only:
+        if all(
+            _hostname(source.get("url", "")) in _SOCIAL_VIDEO_DOMAINS
+            for source in story["sources"]
+        ):
+            score -= 3
+            reasons.append("social_or_video_link_not_reporting")
+        if any("points" in source for source in story["sources"]) and points < 50:
+            score -= 2
+            reasons.append("low_engagement_discovery_link")
     if story.get("date_basis", "published") != "published":
         score -= 2
         reasons.append("discovery_or_update_date_not_publication")

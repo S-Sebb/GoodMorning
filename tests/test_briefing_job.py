@@ -824,6 +824,146 @@ class JobTests(unittest.TestCase):
             ["GB", "ai"],
         )
 
+    def test_news_second_country_uses_sections_national_and_exclude_file(self):
+        (self.root / "daily/2026-10-10.gm.json").write_text(
+            json.dumps(
+                {
+                    "v": 2,
+                    "greeting": "Morning.",
+                    "opening": "Earlier.",
+                    "lang": "en",
+                    "sections": [
+                        [
+                            "news",
+                            [
+                                [
+                                    "news",
+                                    "World",
+                                    [
+                                        [
+                                            "Seen",
+                                            "Shown yesterday.",
+                                            [
+                                                [
+                                                    "Publisher",
+                                                    "https://example.org/seen?utm_source=rss",
+                                                ]
+                                            ],
+                                        ]
+                                    ],
+                                ]
+                            ],
+                            "",
+                            "News — as of 07:00",
+                        ]
+                    ],
+                }
+            )
+        )
+        context = json.loads(context_path(self.root, self.identifier).read_text())
+        context["news"]["countries"] = ["GB", "US"]
+        action = next_step(
+            self.root,
+            self.identifier,
+            "ses_fixture",
+            context,
+            {"plan": [["news", "News — as of 07:30"]], "outcomes": []},
+        )
+        self.assertEqual(len(action["read"]), 2)
+        self.assertNotIn("--sections national", action["read"][0])
+        self.assertIn("--sections national", action["read"][1])
+        self.assertIn("--exclude-urls-file", action["read"][0])
+        self.assertIn("--exclude-urls-file", action["read"][1])
+        exclude_file = context_path(self.root, self.identifier).with_name(
+            self.identifier + ".exclude_urls.txt"
+        )
+        self.assertEqual(
+            exclude_file.read_text(encoding="utf-8").strip(),
+            "https://example.org/seen",
+        )
+
+    def test_fresh_news_backfills_selected_from_eligible_more(self):
+        from goodmorning.briefings.briefing_job import fresh_news
+
+        (self.root / "daily/2026-10-10.gm.json").write_text(
+            json.dumps(
+                {
+                    "v": 2,
+                    "greeting": "Morning.",
+                    "opening": "Earlier.",
+                    "lang": "en",
+                    "sections": [
+                        [
+                            "news",
+                            [
+                                [
+                                    "news",
+                                    "World",
+                                    [
+                                        [
+                                            "Seen",
+                                            "Shown yesterday.",
+                                            [
+                                                [
+                                                    "Publisher",
+                                                    "https://example.org/major/0",
+                                                ]
+                                            ],
+                                        ]
+                                    ],
+                                ]
+                            ],
+                            "",
+                            "News — as of 07:00",
+                        ]
+                    ],
+                }
+            )
+        )
+        sections = {
+            "major": {
+                "selected": [
+                    {
+                        "title": "Seen story",
+                        "eligible": True,
+                        "links": [
+                            {"source": "P", "url": "https://example.org/major/0"}
+                        ],
+                    }
+                ],
+                "more": [
+                    {
+                        "title": "Ineligible opinion",
+                        "eligible": False,
+                        "links": [
+                            {"source": "P", "url": "https://example.org/major/op"}
+                        ],
+                    },
+                    {
+                        "title": "Backfill 1",
+                        "eligible": True,
+                        "links": [
+                            {"source": "P", "url": "https://example.org/major/1"}
+                        ],
+                    },
+                ],
+            }
+        }
+        results = [{"command": "news", "exit": 0, "output": {"sections": sections}}]
+        fresh_news(
+            self.root,
+            self.identifier,
+            self.job,
+            json.loads(context_path(self.root, self.identifier).read_text()),
+            results,
+        )
+        self.assertEqual(
+            [s["title"] for s in sections["major"]["selected"]], ["Backfill 1"]
+        )
+        self.assertEqual(
+            [s["title"] for s in sections["major"]["more"]], ["Ineligible opinion"]
+        )
+
     def test_news_must_cover_every_category_its_read_filled(self):
         self.read_news({"ai": 1, "major": 2, "national": 1})
         act(

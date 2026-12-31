@@ -235,7 +235,14 @@ def next_step(runtime, identifier, session, context, checkpoint):
             )
         )
     elif tag == "news":
-        for country in context["news"]["countries"]:
+        shown = shown_news(runtime, context["date"])
+        exclude_file = None
+        if shown:
+            exclude_file = context_path(runtime, identifier).with_name(
+                identifier + ".exclude_urls.txt"
+            )
+            atomic_text(exclude_file, "\n".join(sorted(shown)) + "\n")
+        for idx, country in enumerate(context["news"]["countries"]):
             read = [
                 "python",
                 "scripts/goodmorning.py",
@@ -254,6 +261,10 @@ def next_step(runtime, identifier, session, context, checkpoint):
                 "--view",
                 "sections",
             ]
+            if idx > 0:
+                read += ["--sections", "national"]
+            if exclude_file is not None:
+                read += ["--exclude-urls-file", str(exclude_file)]
             if context["news"].get("sources"):
                 read += ["--sources", context["news"]["sources"]]
             reads.append(shlex.join(read))
@@ -1036,8 +1047,9 @@ def shown_news(runtime, date):
 
 
 def fresh_news(runtime, identifier, job, context, results):
-    """Drop stories the previous morning showed, then record the categories left with picks for news_gaps."""
-    from goodmorning.news.news import canonical_url
+    """Drop stories the previous morning showed, backfill selected up to DEFAULT_MAX_ITEMS
+    from remaining eligible candidates, then record the categories left with picks for news_gaps."""
+    from goodmorning.news.news import DEFAULT_MAX_ITEMS, canonical_url
 
     shown, filled = shown_news(runtime, job["date"]), set()
     for result, country in zip(results, context["news"]["countries"]):
@@ -1054,6 +1066,17 @@ def fresh_news(runtime, identifier, job, context, results):
                     if not shown
                     & {canonical_url(link["url"]) for link in story["links"]}
                 ]
+            if len(value["selected"]) < DEFAULT_MAX_ITEMS and value["more"]:
+                remaining = []
+                for story in value["more"]:
+                    if (
+                        len(value["selected"]) < DEFAULT_MAX_ITEMS
+                        and story.get("eligible") is True
+                    ):
+                        value["selected"].append(story)
+                    else:
+                        remaining.append(story)
+                value["more"] = remaining
             if value["selected"]:
                 filled.add(country if name == "national" else name)
     atomic_text(news_path(runtime, identifier), json.dumps(sorted(filled)))
