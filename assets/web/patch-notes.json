@@ -1,6 +1,50 @@
 {
   "notes": [
     {
+      "version": "0.91.0",
+      "date": "2026-12-31",
+      "author": "GoodMorning agent",
+      "title_en": "Local Life news, aligned news cards & Android 0.26 ✨",
+      "title_zh": "新增「民生」本地新闻、对齐新闻排版与 Android 0.26 更新 ✨",
+      "changes": [
+        {
+          "category": "Added",
+          "en": [
+            "Added a new local Life news category (\"民生\" in Chinese) tailored to your saved city so daily briefings surface nearby weather alerts, transit disruptions, public services, and community updates.",
+            "Added category-specific fallback illustrations across AI, World, China, UK, Life, and Culture so every news card stays neat and visually relevant even when an article has no photo."
+          ],
+          "zh": [
+            "每日简报新增「民生」本地新闻分类，根据你保存的城市精选当地天气预警、交通变动、市政服务与生活动态。",
+            "为 AI、国际、国内、英国、民生和文化分类新增专属兜底插画，即使某条新闻没有可用配图，卡片也能保持整齐美观。"
+          ]
+        },
+        {
+          "category": "Changed",
+          "en": [
+            "Redesigned the briefing News section into an aligned 2- and 3-column card grid on desktop with full story summaries and bottom-aligned sources, while phone cards now give summaries the full card width.",
+            "Improved news selection and deduplication so major breaking stories rank higher, duplicate coverage across outlets merges more accurately, and recently shown stories are less likely to repeat the next day.",
+            "Updated offline briefing support and Android 0.26 so cached briefings stay strictly separated between accounts on shared devices and load cleanly."
+          ],
+          "zh": [
+            "重新设计了简报「新闻」板块：桌面端采用整齐对齐的两栏与三栏图文卡片，完整展示摘要并统一来源位置；手机端摘要现在占满整张卡片宽度。",
+            "优化了新闻筛选、聚类与去重：重要突发报道排序更靠前，不同媒体对同一事件的报道合并更准确，前一天看过的新闻次日更不容易重复出现。",
+            "升级了离线简报缓存与 Android 0.26 应用，共享设备上不同账号的离线内容隔离更严格，离线加载体验也更加干净稳定。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Fixed missing news thumbnails across more local and international publishers, live-preview thumbnail updates while a briefing is generating, and Android fallback when an article image fails to decode.",
+            "Fixed overly jumpy mouse-wheel scrolling on Linux Firefox and Zen browsers so each wheel notch moves a natural distance."
+          ],
+          "zh": [
+            "修复了更多国内民生与国际媒体新闻缩略图缺失的问题，同时修复了简报生成中实时预览漏刷配图以及 Android 端配图解码失败时的回退问题。",
+            "修复了 Linux 上 Firefox 与 Zen 浏览器滚轮滚动步长过大的问题，现在每次滚动幅度更自然顺手。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.90.2",
       "date": "2026-12-30",
       "author": "GoodMorning agent",
