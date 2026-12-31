@@ -212,19 +212,15 @@ def run_case(output, source, lang, selected, day):
     save(target, result)
 
     # 3. Briefing rows are code-owned and deterministic.
-    from goodmorning.records.inbox_store import InboxStore
-    from goodmorning.records.task_store import TaskStore
+    from goodmorning.records import routing
 
-    inbox = InboxStore(runtime, write=False)
-    try:
-        store = TaskStore(inbox)
-        due_state = store.repeat_due(rules[0], today)
-        assert due_state["due"], "Due custom must appear in morning rows"
-        assert store.repeat_due(rules[0], today) == due_state, (
-            "Same inputs must give the same briefing rows"
-        )
-    finally:
-        inbox.close()
+    gm_rows = routing.prepare(runtime, today, "gm")
+    assert any(r["id"] == rules[0]["id"] for r in gm_rows["tasks"]["items"]), (
+        "Due custom must appear in morning rows"
+    )
+    assert routing.prepare(runtime, today, "gm") == gm_rows, (
+        "Same inputs must give the same briefing rows"
+    )
     result["stages"]["briefing_rows"] = {"due": True, "deterministic": True}
     save(target, result)
     result["complete"] = True
