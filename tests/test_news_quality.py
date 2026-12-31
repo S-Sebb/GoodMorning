@@ -336,6 +336,21 @@ class QualityTests(unittest.TestCase):
             "high_discussion_interest_not_verification", importance(high_eng)["reasons"]
         )
 
+    def test_quiet_day_excludes_self_promoted_show_hn(self):
+        show_hn = item(
+            "Show HN: feel how fast a local LLM runs",
+            via="hn",
+            role="discovery",
+            date_basis="published",
+            points=150,
+            priority=3,
+        )
+        ranked = importance(news.group_stories([show_hn])[0])
+        self.assertGreaterEqual(ranked["score"], 0)
+        self.assertFalse(ranked["eligible"])
+        self.assertIn("self_promoted_project", ranked["reasons"])
+        self.assertEqual(news.select_stories(news.group_stories([show_hn]), 4), [])
+
     def test_sources_backfill_and_ai_feeds_valid(self):
         cfg = news.load_sources()
         for code in ("US", "CA", "AU"):

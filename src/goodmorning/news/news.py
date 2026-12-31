@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import urllib.parse
 import urllib.request
@@ -237,27 +238,40 @@ def parse_sections(raw):
 
 
 def load_exclude_urls(path):
-    """Read newline-separated canonical URLs from a bounded local file."""
-    if not path or not os.path.exists(path):
+    """Read newline-separated canonical URLs from a bounded local regular file."""
+    if not path:
         return set()
-    if os.path.isdir(path):
-        raise ValueError("exclude-urls-file must be a file")
-    if os.path.getsize(path) > MAX_EXCLUDE_FILE_BYTES:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return set()
+    except OSError as error:
+        raise ValueError("exclude-urls-file cannot be opened safely") from error
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("exclude-urls-file must be a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            raw = f.read(MAX_EXCLUDE_FILE_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(raw) > MAX_EXCLUDE_FILE_BYTES:
         raise ValueError("exclude-urls-file exceeds 1 MiB limit")
     urls = set()
-    with open(path, encoding="utf-8") as f:
-        for count, line in enumerate(f, 1):
-            if count > MAX_EXCLUDE_URLS:
-                raise ValueError("exclude-urls-file exceeds line limit")
-            text = line.strip()
-            if not text or text.startswith("#"):
-                continue
-            try:
-                url = canonical_url(text)
-            except ValueError:
-                continue
-            if url:
-                urls.add(url)
+    for count, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        if count > MAX_EXCLUDE_URLS:
+            raise ValueError("exclude-urls-file exceeds line limit")
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        try:
+            url = canonical_url(text)
+        except ValueError:
+            continue
+        if url:
+            urls.add(url)
     return urls
 
 
@@ -732,6 +746,7 @@ def select_stories(stories, max_items):
         "promotion",
         "customer_marketing",
         "roundup_not_a_specific_development",
+        "self_promoted_project",
     }
     for story in ordered:
         ranking = story["ranking"]
@@ -792,6 +807,104 @@ def coverage_for(stories, since, until, country=None, sections=None):
     return coverage
 
 
+_CONFLICT_PAIRS = (
+    (
+        frozenset(
+            {"fail", "fails", "failed", "failure", "collapse", "collapses", "collapsed"}
+        ),
+        frozenset(
+            {
+                "succeed",
+                "succeeds",
+                "succeeded",
+                "success",
+                "pass",
+                "passes",
+                "passed",
+                "agree",
+                "agrees",
+                "agreed",
+            }
+        ),
+    ),
+    (frozenset({"man", "men"}), frozenset({"woman", "women"})),
+    (frozenset({"male", "males"}), frozenset({"female", "females"})),
+    (frozenset({"boy", "boys"}), frozenset({"girl", "girls"})),
+    (
+        frozenset({"rise", "rises", "rose", "surge", "surges", "surged"}),
+        frozenset(
+            {
+                "fall",
+                "falls",
+                "fell",
+                "drop",
+                "drops",
+                "dropped",
+                "plunge",
+                "plunges",
+                "plunged",
+            }
+        ),
+    ),
+    (
+        frozenset({"gain", "gains", "gained", "win", "wins", "won"}),
+        frozenset({"lose", "loses", "lost"}),
+    ),
+    (
+        frozenset(
+            {
+                "reject",
+                "rejects",
+                "rejected",
+                "block",
+                "blocks",
+                "blocked",
+                "ban",
+                "bans",
+                "banned",
+            }
+        ),
+        frozenset(
+            {
+                "approve",
+                "approves",
+                "approved",
+                "accept",
+                "accepts",
+                "accepted",
+                "allow",
+                "allows",
+                "allowed",
+            }
+        ),
+    ),
+    (
+        frozenset({"arrest", "arrests", "arrested"}),
+        frozenset(
+            {
+                "release",
+                "releases",
+                "released",
+                "free",
+                "frees",
+                "freed",
+                "acquit",
+                "acquits",
+                "acquitted",
+            }
+        ),
+    ),
+    (frozenset({"open", "opens", "opened"}), frozenset({"close", "closes", "closed"})),
+)
+
+
+def _has_conflicting_terms(only_a, only_b):
+    for left, right in _CONFLICT_PAIRS:
+        if (only_a & left and only_b & right) or (only_a & right and only_b & left):
+            return True
+    return False
+
+
 def _matches_meta(a, b):
     # a, b are (url, casefolded, words, numbers, negated) within the same (period, section) partition.
     if a[0] == b[0] or a[1] == b[1]:
@@ -804,7 +917,12 @@ def _matches_meta(a, b):
     if not words or not other:
         return False
     common = len(words & other)
-    if common < 3:
+    if common < 4:
+        return False
+    only_a, only_b = words - other, other - words
+    if _has_conflicting_terms(only_a, only_b):
+        return False
+    if len(only_a) == 1 and len(only_b) == 1 and min(len(words), len(other)) <= 5:
         return False
     jaccard = common / (len(words) + len(other) - common)
     overlap = common / min(len(words), len(other))
@@ -837,13 +955,13 @@ def group_stories(items):
             candidates.update(by_url[url])
         if cf in by_title:
             candidates.update(by_title[cf])
-        if len(words) >= 3:
+        if len(words) >= 4:
             counts = {}
             for w in words:
                 for gid in by_word.get(w, ()):
                     c = counts.get(gid, 0) + 1
                     counts[gid] = c
-                    if c == 3:
+                    if c == 4:
                         candidates.add(gid)
 
         matched_gid = None
@@ -1384,12 +1502,6 @@ def collect(args, since, until, timezone, cfg, country, today):
 
         resurfaced = sum(resurfaced_item(item) for item in discovery)
         archived = [item for item in archived if not resurfaced_item(item)]
-        if excluded_urls:
-            archived = [
-                item
-                for item in archived
-                if canonical_url(item["url"]) not in excluded_urls
-            ]
         # Recompute local dates so changing --timezone does not corrupt attribution.
         for item in archived:
             item["date"] = (
@@ -1401,6 +1513,16 @@ def collect(args, since, until, timezone, cfg, country, today):
         for item in sorted(archived, key=lambda i: i.get("via", "rss") != "rss"):
             uniq.setdefault((item["section"], item["url"]), item)
         groups = group_stories(list(uniq.values()))
+        # Filter excluded URLs AFTER clustering so a matching outlet B cannot
+        # survive when yesterday showed outlet A from the same cluster.
+        if excluded_urls:
+            groups = [
+                group
+                for group in groups
+                if not any(
+                    canonical_url(s["url"]) in excluded_urls for s in group["sources"]
+                )
+            ]
         stories = select_stories(groups, args.max_items)
         failures.extend(sorted(set(fetcher.warnings)))
         if args.offline:

@@ -290,6 +290,42 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(len(grouped), 2)
         self.assertEqual(sorted(g["outlets"] for g in grouped), [1, 2])
 
+    def test_clustering_rejects_contradictory_and_swapped_short_headlines(self):
+        self.assertEqual(
+            len(
+                news.group_stories(
+                    [
+                        article(
+                            "Trump says Iran talks fail", "https://a.com/1", "major"
+                        ),
+                        article(
+                            "Trump says Iran talks succeed", "https://b.com/2", "major"
+                        ),
+                    ]
+                )
+            ),
+            2,
+        )
+        self.assertEqual(
+            len(
+                news.group_stories(
+                    [
+                        article(
+                            "Police arrest man after London attack",
+                            "https://a.com/3",
+                            "national",
+                        ),
+                        article(
+                            "Police arrest woman after London attack",
+                            "https://b.com/4",
+                            "national",
+                        ),
+                    ]
+                )
+            ),
+            2,
+        )
+
     def test_news_views_more_per_section_and_requested_sections(self):
         from goodmorning.news.news_views import MORE_PER_SECTION, by_section
 
@@ -697,6 +733,84 @@ class CLITests(unittest.TestCase):
                     feeds,
                 )
             self.assertEqual(code, 0)
+
+    def test_exclude_urls_filters_entire_cluster_after_grouping(self):
+        def rss(url, *args):
+            if "outlet-a" in url:
+                return [
+                    {
+                        "title": "Russia-Ukraine brief ceasefire takes effect after prisoner swap",
+                        "url": "https://outlet-a.com/ceasefire",
+                        "published": dt.datetime(2026, 10, 8, 12, tzinfo=UTC),
+                    }
+                ]
+            return [
+                {
+                    "title": "Second 48-hour ceasefire between Ukraine and Russia takes effect",
+                    "url": "https://outlet-b.com/ceasefire",
+                    "published": dt.datetime(2026, 10, 8, 13, tzinfo=UTC),
+                },
+                {
+                    "title": "Parliament passes national housing reform legislation",
+                    "url": "https://outlet-b.com/housing",
+                    "published": dt.datetime(2026, 10, 8, 14, tzinfo=UTC),
+                },
+            ]
+
+        feeds = [
+            {
+                "name": "Outlet A",
+                "url": "https://outlet-a.com/feed",
+                "section": "major",
+            },
+            {
+                "name": "Outlet B",
+                "url": "https://outlet-b.com/feed",
+                "section": "major",
+            },
+        ]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as extra_dir:
+            exclude = Path(extra_dir) / "shown.txt"
+            exclude.write_text("https://outlet-a.com/ceasefire\n", encoding="utf-8")
+            with patch.object(news, "fetch_rss", side_effect=rss):
+                code, output, _ = self.invoke(
+                    [
+                        "--provider",
+                        "rss",
+                        "--sections",
+                        "major",
+                        "--exclude-urls-file",
+                        str(exclude),
+                        "--format",
+                        "json",
+                    ],
+                    feeds,
+                )
+            self.assertEqual(code, 0)
+            urls = {s["links"][0]["url"] for s in json.loads(output)["stories"]}
+            self.assertEqual(urls, {"https://outlet-b.com/housing"})
+
+    def test_load_exclude_urls_rejects_symlink_fifo_and_oversized(self):
+        import os
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as extra_dir:
+            target = Path(extra_dir) / "real.txt"
+            target.write_text("https://example.com/a\n", encoding="utf-8")
+            link = Path(extra_dir) / "link.txt"
+            link.symlink_to(target)
+            with self.assertRaises(ValueError):
+                news.load_exclude_urls(str(link))
+
+            oversized = Path(extra_dir) / "big.txt"
+            oversized.write_bytes(b"https://example.com/a\n" * 60000)
+            with self.assertRaises(ValueError):
+                news.load_exclude_urls(str(oversized))
+
+            if hasattr(os, "mkfifo"):
+                fifo = Path(extra_dir) / "pipe.txt"
+                os.mkfifo(fifo)
+                with self.assertRaises(ValueError):
+                    news.load_exclude_urls(str(fifo))
 
     def test_national_and_world_are_separate(self):
         def rss(url, *args):
