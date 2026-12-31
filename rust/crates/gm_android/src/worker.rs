@@ -58,6 +58,7 @@ struct ActiveChatPoll {
     chat_id: String,
     queued: bool,
     dispatch_404_grace: u8,
+    idle_recheck_grace: u8,
     consecutive_errors: u8,
     next_poll_at: Option<Instant>,
 }
@@ -818,6 +819,17 @@ impl AndroidWorker {
         s.chat_away_since_secs = None;
     }
 
+    /// Returns `true` when the worker has an active or backed-off chat poll for `chat_id`
+    /// (including reload 404/idle recovery retries when `turn_status` is still `Idle`).
+    pub fn has_pending_chat_poll(&self, chat_id: &str) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .chat_poll
+            .as_ref()
+            .is_some_and(|p| p.chat_id == chat_id)
+    }
+
     /// Returns `true` when active chat polling is not currently delayed by error backoff.
     pub fn is_chat_poll_due(&self) -> bool {
         let now = Instant::now();
@@ -1410,29 +1422,120 @@ fn run_worker_loop(
                                         true
                                     });
                                     let target = existing_active.or(auto_first);
-                                    if !force
-                                        && let Some(cid) = target
-                                        && let Ok(detail) =
-                                            block_on_immediate(client.get_chat(&cid, Some(100)))
-                                    {
-                                        let shared_ui = Arc::clone(&shared);
-                                        let cid_ui = cid.clone();
-                                        handle.update_if(move |s, _| {
-                                            if s.route == AppRoute::Chat || s.chat.detail.is_some()
-                                            {
-                                                return false;
+                                    if !force && let Some(cid) = target {
+                                        match block_on_immediate(client.get_chat(&cid, Some(100))) {
+                                            Ok(mut detail) => {
+                                                let check_reply =
+                                                    detail.reservation_required == Some(false);
+                                                let check_followup = detail.state
+                                                    == gm_core::chat::ChatRunState::Idle;
+                                                let mut queued_update: Option<(bool, u32, u32)> =
+                                                    None;
+                                                if (check_reply || check_followup)
+                                                    && let Ok(q) =
+                                                        block_on_immediate(client.get_queue())
+                                                {
+                                                    if check_reply
+                                                        && let Some(entry) =
+                                                            q.find_chat_reply_entry(&cid)
+                                                    {
+                                                        queued_update = Some((
+                                                            true,
+                                                            entry.position,
+                                                            q.normalized_depth(entry.position),
+                                                        ));
+                                                    } else if check_followup
+                                                        && let Some(entry) = q.find_chat_entry(&cid)
+                                                    {
+                                                        queued_update = Some((
+                                                            false,
+                                                            entry.position,
+                                                            q.normalized_depth(entry.position),
+                                                        ));
+                                                    } else if check_followup
+                                                        && q.active == Some(true)
+                                                        && let Ok(refreshed) = block_on_immediate(
+                                                            client.get_chat(&cid, Some(100)),
+                                                        )
+                                                    {
+                                                        detail = refreshed;
+                                                    }
+                                                }
+                                                if queued_update.is_some() {
+                                                    arm_chat_poll(&shared, session_gen, &cid, true);
+                                                }
+                                                let shared_ui = Arc::clone(&shared);
+                                                let cid_ui = cid.clone();
+                                                handle.update_if(move |s, _| {
+                                                    if current_session_gen(&shared_ui)
+                                                        != session_gen
+                                                        || s.route == AppRoute::Chat
+                                                        || s.chat.detail.is_some()
+                                                    {
+                                                        return false;
+                                                    }
+                                                    if s.chat.active_chat_id.is_none() {
+                                                        s.chat.select_chat(&cid_ui);
+                                                    }
+                                                    let applied = s.chat.set_detail(detail);
+                                                    match queued_update {
+                                                        Some((true, pos, depth)) => {
+                                                            s.chat.on_queued_reply_detected(
+                                                                &cid_ui, pos, depth,
+                                                            );
+                                                        }
+                                                        Some((false, pos, depth)) => {
+                                                            s.chat.update_queued_position(
+                                                                &cid_ui, pos, depth,
+                                                            );
+                                                        }
+                                                        None => {}
+                                                    }
+                                                    let mut sh = shared_ui
+                                                        .lock()
+                                                        .unwrap_or_else(|p| p.into_inner());
+                                                    if sh.active_chat_id.is_none() {
+                                                        sh.active_chat_id = Some(cid_ui);
+                                                    }
+                                                    applied || queued_update.is_some()
+                                                });
                                             }
-                                            if s.chat.active_chat_id.is_none() {
-                                                s.chat.select_chat(&cid_ui);
+                                            Err(err) if err.is_not_found() => {
+                                                if let Ok(q) =
+                                                    block_on_immediate(client.get_queue())
+                                                    && let Some(entry) = q.find_chat_entry(&cid)
+                                                {
+                                                    let pos = entry.position;
+                                                    let depth = q.normalized_depth(pos);
+                                                    arm_chat_poll(&shared, session_gen, &cid, true);
+                                                    let shared_ui = Arc::clone(&shared);
+                                                    let cid_ui = cid.clone();
+                                                    handle.update_if(move |s, _| {
+                                                        if current_session_gen(&shared_ui)
+                                                            != session_gen
+                                                            || s.route == AppRoute::Chat
+                                                        {
+                                                            return false;
+                                                        }
+                                                        if s.chat.active_chat_id.is_none() {
+                                                            s.chat.select_chat(&cid_ui);
+                                                        }
+                                                        let changed =
+                                                            s.chat.update_queued_position(
+                                                                &cid_ui, pos, depth,
+                                                            );
+                                                        let mut sh = shared_ui
+                                                            .lock()
+                                                            .unwrap_or_else(|p| p.into_inner());
+                                                        if sh.active_chat_id.is_none() {
+                                                            sh.active_chat_id = Some(cid_ui);
+                                                        }
+                                                        changed
+                                                    });
+                                                }
                                             }
-                                            s.chat.set_detail(detail);
-                                            let mut sh =
-                                                shared_ui.lock().unwrap_or_else(|p| p.into_inner());
-                                            if sh.active_chat_id.is_none() {
-                                                sh.active_chat_id = Some(cid_ui);
-                                            }
-                                            true
-                                        });
+                                            Err(_) => {}
+                                        }
                                     }
                                 }
                             }
@@ -2419,16 +2522,13 @@ fn arm_chat_poll(shared: &Arc<Mutex<WorkerShared>>, worker_gen: u64, chat_id: &s
         chat_id: chat_id.to_string(),
         queued,
         dispatch_404_grace: 0,
+        idle_recheck_grace: 0,
         consecutive_errors: 0,
         next_poll_at: None,
     });
 }
 
-fn clear_chat_poll_if_matches(
-    shared: &Arc<Mutex<WorkerShared>>,
-    worker_gen: u64,
-    chat_id: &str,
-) {
+fn clear_chat_poll_if_matches(shared: &Arc<Mutex<WorkerShared>>, worker_gen: u64, chat_id: &str) {
     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
     if s.session_gen != worker_gen {
         return;
@@ -2466,6 +2566,7 @@ fn record_chat_poll_backoff(
             chat_id: chat_id.to_string(),
             queued: queued_fallback,
             dispatch_404_grace: 0,
+            idle_recheck_grace: 0,
             consecutive_errors: 1,
             next_poll_at: Some(Instant::now() + delay),
         });
@@ -2690,6 +2791,7 @@ fn poll_queued_chat(
                         chat_id: chat_id.to_string(),
                         queued: false,
                         dispatch_404_grace: grace,
+                        idle_recheck_grace: 0,
                         consecutive_errors: 0,
                         next_poll_at: None,
                     });
@@ -2730,6 +2832,7 @@ fn poll_queued_chat(
                         chat_id: chat_id.to_string(),
                         queued: false,
                         dispatch_404_grace: 0,
+                        idle_recheck_grace: 0,
                         consecutive_errors: 0,
                         next_poll_at: None,
                     });
@@ -2771,6 +2874,7 @@ fn handle_chat_detail_ok(
         !background_refresh && detail.state == gm_core::chat::ChatRunState::Idle;
     let mut queued_reply: Option<(u32, u32)> = None;
     let mut queued_chat: Option<(u32, u32)> = None;
+    let mut idle_recheck_grace: u8 = 0;
     if check_queue_for_reply || check_queue_for_followup {
         match block_on_immediate(client.get_queue()) {
             Ok(q) => {
@@ -2778,12 +2882,15 @@ fn handle_chat_detail_ok(
                     queued_reply = Some((entry.position, q.normalized_depth(entry.position)));
                 } else if check_queue_for_followup && let Some(entry) = q.find_chat_entry(&cid) {
                     queued_chat = Some((entry.position, q.normalized_depth(entry.position)));
-                } else if check_queue_for_followup
-                    && q.active == Some(true)
-                    && let Ok(refreshed) = block_on_immediate(client.get_chat(&cid, limit))
-                {
-                    cid = refreshed.chat.clone();
-                    detail = refreshed;
+                } else if check_queue_for_followup && q.active == Some(true) {
+                    if let Ok(refreshed) = block_on_immediate(client.get_chat(&cid, limit)) {
+                        cid = refreshed.chat.clone();
+                        detail = refreshed;
+                    }
+                    if detail.state == gm_core::chat::ChatRunState::Idle {
+                        // Concurrent gateway dispatch may still be forwarding the POST to the viewer.
+                        idle_recheck_grace = 2;
+                    }
                 }
             }
             Err(q_err) => {
@@ -2817,6 +2924,18 @@ fn handle_chat_detail_ok(
     };
     if queued_update.is_some() {
         arm_chat_poll(shared, worker_gen, &cid, true);
+    } else if idle_recheck_grace > 0 {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if s.session_gen == worker_gen {
+            s.chat_poll = Some(ActiveChatPoll {
+                chat_id: cid.clone(),
+                queued: false,
+                dispatch_404_grace: 0,
+                idle_recheck_grace,
+                consecutive_errors: 0,
+                next_poll_at: None,
+            });
+        }
     } else {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
         if s.session_gen == worker_gen
@@ -2855,17 +2974,36 @@ fn handle_chat_detail_ok(
                     !s.chat.turn_status.is_busy() && !s.chat.is_queued_for(&cid_for_poll);
                 if settled_idle {
                     let mut sh = shared_poll.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut keep_rechecking = false;
                     if sh.session_gen == worker_gen
-                        && sh
+                        && let Some(p) = sh
                             .chat_poll
-                            .as_ref()
-                            .is_some_and(|p| p.chat_id == cid_for_poll && !p.queued)
+                            .as_mut()
+                            .filter(|p| p.chat_id == cid_for_poll && !p.queued)
                     {
-                        sh.chat_poll = None;
+                        if idle_recheck_grace > 0 {
+                            keep_rechecking = true;
+                        } else if p.idle_recheck_grace > 0 {
+                            p.idle_recheck_grace -= 1;
+                            if p.idle_recheck_grace > 0 {
+                                keep_rechecking = true;
+                            } else {
+                                sh.chat_poll = None;
+                            }
+                        } else {
+                            sh.chat_poll = None;
+                        }
                     }
                     drop(sh);
-                    if background_refresh {
+                    if background_refresh && !keep_rechecking {
                         let _ = mark_seen_tx.send(WorkerMsg::PollActivity);
+                    }
+                } else {
+                    let mut sh = shared_poll.lock().unwrap_or_else(|p| p.into_inner());
+                    if sh.session_gen == worker_gen
+                        && let Some(p) = sh.chat_poll.as_mut().filter(|p| p.chat_id == cid_for_poll)
+                    {
+                        p.idle_recheck_grace = 0;
                     }
                 }
             }
@@ -2996,6 +3134,20 @@ fn fetch_chat_detail(
                                 p.consecutive_errors = 0;
                                 p.next_poll_at = None;
                                 true
+                            } else if !background_refresh
+                                && s.chat_poll.as_ref().is_none_or(|p| p.chat_id != cid)
+                            {
+                                // Reload/open hit 404 while another request's pump_queue() may be
+                                // mid-dispatch; arm bounded delayed retries before declaring unavailable.
+                                s.chat_poll = Some(ActiveChatPoll {
+                                    chat_id: cid.clone(),
+                                    queued: false,
+                                    dispatch_404_grace: 2,
+                                    idle_recheck_grace: 0,
+                                    consecutive_errors: 0,
+                                    next_poll_at: None,
+                                });
+                                true
                             } else {
                                 false
                             }
@@ -3032,6 +3184,7 @@ fn fetch_chat_detail(
                                     chat_id: cid.clone(),
                                     queued: false,
                                     dispatch_404_grace: 0,
+                                    idle_recheck_grace: 0,
                                     consecutive_errors: 0,
                                     next_poll_at: None,
                                 });
@@ -4234,9 +4387,7 @@ fn dispatch_chat_action(
                         }
                         arm_chat_poll(shared, worker_gen, &cid, queued);
                         if !queued {
-                            fetch_chat_detail(
-                                client, handle, shared, worker_tx, &cid, None, false,
-                            );
+                            fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
                         }
                     }
                     refresh_widgets_via_sync();
@@ -5806,6 +5957,7 @@ mod tests {
                 chat_id: chat_id.clone(),
                 queued: false,
                 dispatch_404_grace: 0,
+                idle_recheck_grace: 0,
                 consecutive_errors: 0,
                 next_poll_at: None,
             });
@@ -5872,16 +6024,8 @@ mod tests {
         let server = serve_http_sequence(
             listener,
             vec![
-                (
-                    "POST /api/chats/",
-                    "202 Accepted",
-                    form_202,
-                ),
-                (
-                    "POST /api/chats/",
-                    "202 Accepted",
-                    perm_202,
-                ),
+                ("POST /api/chats/", "202 Accepted", form_202),
+                ("POST /api/chats/", "202 Accepted", perm_202),
                 ("GET /api/chats/", "200 OK", detail_with_form),
                 ("GET /api/queue ", "200 OK", queue_reply),
             ],
@@ -6045,6 +6189,7 @@ mod tests {
                 chat_id: chat_id.clone(),
                 queued: true,
                 dispatch_404_grace: 0,
+                idle_recheck_grace: 0,
                 consecutive_errors: 0,
                 next_poll_at: None,
             });
@@ -6148,6 +6293,7 @@ mod tests {
                 chat_id: reply_chat_id.clone(),
                 queued: true,
                 dispatch_404_grace: 0,
+                idle_recheck_grace: 0,
                 consecutive_errors: 0,
                 next_poll_at: None,
             });
@@ -6387,6 +6533,7 @@ mod tests {
                 chat_id: chat_id.clone(),
                 queued: true,
                 dispatch_404_grace: 2,
+                idle_recheck_grace: 0,
                 consecutive_errors: 2,
                 next_poll_at: None,
             });

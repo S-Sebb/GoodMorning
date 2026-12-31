@@ -669,6 +669,7 @@ pub struct ChatViewState {
     pub active_queued: Option<QueuedTurn>,
     pub pending_dispatch: Option<PendingDispatch>,
     queued_is_reply: bool,
+    queued_baseline_last_id: Option<String>,
     pub activities: Vec<ActivityPill>,
     pub expanded_activities: BTreeSet<String>,
     pub quick_chat_open: bool,
@@ -750,6 +751,7 @@ impl ChatViewState {
             active_queued: None,
             pending_dispatch: None,
             queued_is_reply: false,
+            queued_baseline_last_id: None,
             activities: Vec::new(),
             expanded_activities: BTreeSet::new(),
             quick_chat_open: false,
@@ -938,6 +940,7 @@ impl ChatViewState {
         self.active_queued = None;
         self.pending_dispatch = None;
         self.queued_is_reply = false;
+        self.queued_baseline_last_id = None;
         self.activities.clear();
         self.expanded_activities.clear();
         self.attachment_thumbnails.clear();
@@ -966,6 +969,7 @@ impl ChatViewState {
         self.active_queued = None;
         self.pending_dispatch = None;
         self.queued_is_reply = false;
+        self.queued_baseline_last_id = None;
         self.activities.clear();
         self.expanded_activities.clear();
         self.attachment_thumbnails.clear();
@@ -1032,11 +1036,23 @@ impl ChatViewState {
             self.history_limit = (detail.messages.len() as u32).min(MAX_CHAT_LIMIT);
         }
 
+        let detail_tail_id = detail.messages.last().map(|m| m.id.as_str());
+        let no_new_tail_message = |baseline_count: usize, baseline_last: Option<&str>| -> bool {
+            if let Some(last_id) = baseline_last {
+                detail_tail_id == Some(last_id)
+            } else {
+                detail.messages.len() <= baseline_count
+            }
+        };
+
         // Preserve an active HTTP 202 queued banner until delivery is actually observed.
         let keep_queued = if let Some(q) = &self.active_queued {
             q.chat_id == detail.chat
                 && detail.state == ChatRunState::Idle
-                && detail.messages.len() <= q.baseline_message_count
+                && no_new_tail_message(
+                    q.baseline_message_count,
+                    self.queued_baseline_last_id.as_deref(),
+                )
                 && detail.forms.is_empty()
                 && detail.permissions.is_empty()
         } else {
@@ -1064,11 +1080,17 @@ impl ChatViewState {
             {
                 let unchanged_pre_dispatch = if pd.from_reply {
                     detail.state == ChatRunState::Waiting
-                        && detail.messages.len() <= pd.baseline_message_count
+                        && no_new_tail_message(
+                            pd.baseline_message_count,
+                            self.queued_baseline_last_id.as_deref(),
+                        )
                         && (!detail.forms.is_empty() || !detail.permissions.is_empty())
                 } else {
                     detail.state == ChatRunState::Idle
-                        && detail.messages.len() <= pd.baseline_message_count
+                        && no_new_tail_message(
+                            pd.baseline_message_count,
+                            self.queued_baseline_last_id.as_deref(),
+                        )
                         && detail.forms.is_empty()
                         && detail.permissions.is_empty()
                 };
@@ -1095,6 +1117,7 @@ impl ChatViewState {
                 {
                     self.pending_dispatch = None;
                 }
+                self.queued_baseline_last_id = None;
                 self.turn_status = ChatTurnStatus::from_detail(&detail);
             }
         }
@@ -1281,6 +1304,11 @@ impl ChatViewState {
                 let pos = receipt.position.unwrap_or(1).max(1);
                 let depth = receipt.depth.unwrap_or(pos).max(pos);
                 let baseline = self.detail.as_ref().map_or(0, |d| d.messages.len());
+                self.queued_baseline_last_id = self
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.messages.last())
+                    .map(|m| m.id.clone());
                 self.active_queued = Some(QueuedTurn {
                     chat_id: self.active_chat_id.clone().unwrap_or_default(),
                     position: pos,
@@ -1297,6 +1325,7 @@ impl ChatViewState {
                 self.active_queued = None;
                 self.pending_dispatch = None;
                 self.queued_is_reply = false;
+                self.queued_baseline_last_id = None;
                 self.turn_status = ChatTurnStatus::Running { label: None };
             }
         } else if let Some(saved) = self.drafts.get_mut(&origin_key) {
@@ -1395,6 +1424,12 @@ impl ChatViewState {
             .is_none_or(|q| q.chat_id != chat_id)
         {
             self.queued_is_reply = false;
+            self.queued_baseline_last_id = self
+                .detail
+                .as_ref()
+                .filter(|d| d.chat == chat_id)
+                .and_then(|d| d.messages.last())
+                .map(|m| m.id.clone());
         }
         self.pending_dispatch = None;
         self.active_queued = Some(next_queued);
@@ -1504,6 +1539,7 @@ impl ChatViewState {
         self.active_queued = None;
         self.pending_dispatch = None;
         self.queued_is_reply = false;
+        self.queued_baseline_last_id = None;
         self.activities.clear();
         self.expanded_activities.clear();
         self.attachment_thumbnails.clear();
