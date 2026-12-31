@@ -365,6 +365,8 @@ pub struct NewsStory {
 pub struct NewsBlock {
     pub category: String,
     #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
     pub country_code: Option<String>,
     #[serde(default)]
     pub story_count: usize,

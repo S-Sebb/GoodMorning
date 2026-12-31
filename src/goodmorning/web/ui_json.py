@@ -20,6 +20,7 @@ from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings import briefing_glance as glance
 from goodmorning.briefings.briefing_day import briefing_day
 from goodmorning.briefings.briefing_images import cached_previews
+from goodmorning.briefings.briefing_layout import is_life_category
 from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
 from goodmorning.briefings.briefing_stream import load as load_preview
 from goodmorning.briefings.briefing_web import (
@@ -359,6 +360,16 @@ def _outlook_block(block):
     return result
 
 
+def _news_kind(category, country_code):
+    if country_code or re.search(r"\bNational\s*(?:[—–:-]\s*)?[A-Z]{2}\s*$", category):
+        return "national"
+    if is_life_category(category):
+        return "life"
+    if re.search(r"(?<![a-z])ai(?![a-z])|人工智能", category.casefold()):
+        return "ai"
+    return "world"
+
+
 def _news_block(block, images):
     category = block[1]
     country_code = block[3] if len(block) == 4 else None
@@ -380,6 +391,7 @@ def _news_block(block, images):
         )
     return {
         "type": "news",
+        "kind": _news_kind(category, country_code),
         "category": visible_text(category),
         "country_code": country_code,
         "story_count": len(stories),

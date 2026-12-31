@@ -183,6 +183,7 @@ def prepare(
     }
     if kind in ("gm", "gn"):
         result["city"] = fields["city"]
+        result["region"] = fields.get("region") or "global"
     if kind == "gm":
         result["news"] = {
             "countries": ready["countries"],

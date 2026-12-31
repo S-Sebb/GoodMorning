@@ -1974,6 +1974,11 @@ class TaxonomyTests(unittest.TestCase):
                         [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                         "GB",
                     ],
+                    [
+                        "news",
+                        "本地生活 · London" if language == "zh-CN" else "Life · London",
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
+                    ],
                 ],
             )
         guide = briefing_guides.guide(

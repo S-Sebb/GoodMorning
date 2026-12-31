@@ -22,6 +22,7 @@ from goodmorning.web import language as ui
 
 from . import briefing_document as native
 from . import briefing_guides
+from .briefing_layout import is_life_category
 from .briefing_replacement import ReplacementConflictError
 from .briefing_stream import (
     DEFAULT_PLANS,
@@ -242,6 +243,8 @@ def next_step(runtime, identifier, session, context, checkpoint):
                 identifier + ".exclude_urls.txt"
             )
             atomic_text(exclude_file, "\n".join(sorted(shown)) + "\n")
+        city = (context.get("city") or "").strip()
+        region = (context.get("region") or "").strip()
         for idx, country in enumerate(context["news"]["countries"]):
             read = [
                 "python",
@@ -261,6 +264,10 @@ def next_step(runtime, identifier, session, context, checkpoint):
                 "--view",
                 "sections",
             ]
+            if idx == 0 and city:
+                read += ["--city", city]
+                if region:
+                    read += ["--region", region]
             if idx > 0:
                 read += ["--sections", "national"]
             if exclude_file is not None:
@@ -456,6 +463,16 @@ def next_step(runtime, identifier, session, context, checkpoint):
                     for country in context.get("news", {}).get("countries", [])
                 ],
             ]
+            city = (context.get("city") or "").strip()
+            if city:
+                city_short = city.split(",", 1)[0].strip()
+                if context.get("website_language") == "zh-CN":
+                    life_label = (
+                        f"本地生活 · {city_short}" if city_short else "本地生活"
+                    )
+                else:
+                    life_label = f"Life · {city_short}" if city_short else "Life"
+                blocks.append(["news", life_label, story])
         else:
             blocks = [["p", "…"]]
         action["input"] = {"position": position, "section": [tag, blocks, "", title]}
@@ -1048,7 +1065,9 @@ def shown_news(runtime, date):
 
 def fresh_news(runtime, identifier, job, context, results):
     """Drop stories the previous morning showed, backfill selected up to DEFAULT_MAX_ITEMS
-    from remaining eligible candidates, then record the categories left with picks for news_gaps."""
+    from remaining eligible candidates, deduplicate life against all countries' selected
+    stories, then record the categories left with picks for news_gaps."""
+    from goodmorning.news import news_life
     from goodmorning.news.news import DEFAULT_MAX_ITEMS, canonical_url
 
     shown, filled = shown_news(runtime, job["date"]), set()
@@ -1077,8 +1096,45 @@ def fresh_news(runtime, identifier, job, context, results):
                     else:
                         remaining.append(story)
                 value["more"] = remaining
-            if value["selected"]:
+            if value["selected"] and name != "life":
                 filled.add(country if name == "national" else name)
+
+    # Reconcile life against ALL countries' selected stories (including countries 2..N).
+    non_life_selected = {
+        news_life.dedupe_url(link["url"])
+        for result in results
+        if result["exit"] == 0 and isinstance(result["output"], dict)
+        for name, value in (result["output"].get("sections") or {}).items()
+        if name != "life"
+        for story in value.get("selected", ())
+        for link in story.get("links", ())
+    }
+    if non_life_selected:
+        for result in results:
+            if result["exit"] != 0 or not isinstance(result["output"], dict):
+                continue
+            life = (result["output"].get("sections") or {}).get("life")
+            if not isinstance(life, dict):
+                continue
+            for key in ("selected", "more"):
+                life[key] = [
+                    story
+                    for story in life.get(key, ())
+                    if not non_life_selected
+                    & {news_life.dedupe_url(link["url"]) for link in story["links"]}
+                ]
+            if len(life["selected"]) < DEFAULT_MAX_ITEMS and life["more"]:
+                remaining = []
+                for story in life["more"]:
+                    if (
+                        len(life["selected"]) < DEFAULT_MAX_ITEMS
+                        and story.get("eligible") is True
+                    ):
+                        life["selected"].append(story)
+                    else:
+                        remaining.append(story)
+                life["more"] = remaining
+
     atomic_text(news_path(runtime, identifier), json.dumps(sorted(filled)))
 
 
@@ -1105,6 +1161,8 @@ def news_gaps(runtime, identifier, context, section):
             continue
         if len(block) > 3 and isinstance(block[3], str) and block[3]:
             present.add(block[3].upper())
+        elif is_life_category(block[1]):
+            present.add("life")
         elif re.search(r"(?<![a-z])ai(?![a-z])|人工智能", block[1].casefold()):
             present.add("ai")
         else:

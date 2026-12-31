@@ -1,6 +1,6 @@
 """Model-facing projections of collected news."""
 
-SECTIONS = ("ai", "major", "national")
+SECTIONS = ("ai", "major", "national", "life")
 MORE_PER_SECTION = 10
 
 
@@ -29,7 +29,14 @@ def by_section(payload, sections=None):
     candidates. A flat candidate page lists one section before the next, so its
     first page can hide world and national news entirely."""
     requested = sections or payload.get("sections_requested")
-    active = [s for s in SECTIONS if s in requested] if requested else list(SECTIONS)
+    if requested:
+        active = [s for s in SECTIONS if s in requested]
+    else:
+        include_life = bool(payload.get("city")) or any(
+            story.get("section") == "life"
+            for story in (*payload.get("stories", ()), *payload.get("candidates", ()))
+        )
+        active = list(SECTIONS) if include_life else list(SECTIONS[:3])
     result = {}
     for section in active:
         picks = [story for story in payload["stories"] if story["section"] == section]
@@ -54,6 +61,7 @@ def report_view(payload, view="stories", offset=0, limit=10):
         for key in (
             "timezone",
             "country",
+            "city",
             "scope",
             "since",
             "until",
