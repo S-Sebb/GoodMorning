@@ -484,7 +484,8 @@ fn render_preview(
 
 fn main() {
     let out_dir = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|arg| !arg.starts_with("--"))
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-briefing-previews"));
     std::fs::create_dir_all(&out_dir).expect("create output directory");

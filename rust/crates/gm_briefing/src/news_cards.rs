@@ -3,11 +3,11 @@
 use gm_core::briefing::{CachedImage, NewsBlock, NewsStory};
 use gm_ui::assets;
 use gm_ui::motion;
-use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme};
+use gm_ui::theme::{FAMILY_SANS, FAMILY_SERIF, Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{FilterPill, attach_flat_notched_frame};
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Shape, SurfaceFit, canvas_with, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Shape, SurfaceFit, canvas_with, col, el, row, text};
 
 use crate::state::{BriefingAction, BriefingViewState, is_safe_external_url, tr_or};
 
@@ -439,6 +439,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
     theme: &Theme,
     is_desktop: bool,
     paired: bool,
+    available_w: f32,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -534,6 +535,11 @@ pub(crate) fn render_news_blocks<S: 'static>(
         if active_cat.is_some_and(|active| active != block.category) {
             continue;
         }
+        let has_header = !block.category.trim().is_empty()
+            || block
+                .country_code
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
         let mut stories = Vec::new();
         for (s_idx, story) in block.stories.iter().enumerate() {
             let key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
@@ -552,7 +558,9 @@ pub(crate) fn render_news_blocks<S: 'static>(
                 story,
                 state.is_news_story_expanded(&key, true),
                 wide,
-                lead.then(|| render_category_header(block, theme, ui_locale)),
+                lead,
+                ui_locale,
+                (lead && has_header).then(|| render_category_header(block, theme, ui_locale)),
                 image,
                 reduced_motion,
                 theme,
@@ -575,12 +583,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
             let mut group = panel(theme, wide)
                 .key(format!("news-group-{section_scope}-{c_idx}"))
                 .gap(10.0);
-            if !block.category.trim().is_empty()
-                || block
-                    .country_code
-                    .as_deref()
-                    .is_some_and(|c| !c.trim().is_empty())
-            {
+            if has_header {
                 group = group.child(render_category_header(block, theme, ui_locale));
             }
             panels.push((group, stories));
@@ -610,20 +613,17 @@ pub(crate) fn render_news_blocks<S: 'static>(
     // Stable sorting pairs similarly sized categories and keeps ties in edition order.
     panels.sort_by_key(|(_, stories)| std::cmp::Reverse(stories.len()));
     let mut panels = panels.into_iter();
+    let mut row_idx = 0;
     while let Some((group, mut stories)) = panels.next() {
-        let mut line = row().w_full().min_w(0.0).gap(16.0);
-        if panels.len() == 2 && stories.len() == 1 {
-            // Let the available panel width decide whether all three singles fit.
-            line = line.flex_wrap();
+        let mut line = row()
+            .key(format!("news-row-{section_scope}-{row_idx}"))
+            .w_full()
+            .min_w(0.0)
+            .gap(16.0);
+        // Three 310pt columns plus two 16pt gutters.
+        if available_w >= 962.0 && panels.len() == 2 && stories.len() == 1 {
             for (group, stories) in std::iter::once((group, stories)).chain(panels.by_ref()) {
-                line = line.child(
-                    group
-                        .w(0.0)
-                        .min_w(310.0)
-                        .max_w(540.0)
-                        .grow(1.0)
-                        .child(wire(stories, theme)),
-                );
+                line = line.child(group.w(0.0).grow(1.0).child(wire(stories, theme)));
             }
         } else if stories.len() > 1
             && panels.as_slice().first().is_none_or(|(_, next)| {
@@ -634,19 +634,32 @@ pub(crate) fn render_news_blocks<S: 'static>(
             let right = stories.split_off(stories.len().div_ceil(2));
             let columns = row()
                 .w_full()
+                .min_w(0.0)
                 .gap(18.0)
-                .child(wire(stories, theme).w(0.0))
+                .child(wire(stories, theme).w(0.0).grow(1.0))
                 .child(el().w(1.0).fill(theme.line))
-                .child(wire(right, theme).w(0.0));
+                .child(wire(right, theme).w(0.0).grow(1.0));
             line = line.child(group.w_full().child(columns));
         } else if let Some((other, rest)) = panels.next() {
             line = line
                 .child(group.w(0.0).grow(1.0).child(wire(stories, theme)))
                 .child(other.w(0.0).grow(1.0).child(wire(rest, theme)));
+        } else if row_idx > 0 {
+            // Keep panel padding out of the flex basis so both halves are identical.
+            line = line
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .w(0.0)
+                        .grow(1.0)
+                        .child(group.w_full().child(wire(stories, theme))),
+                )
+                .child(el().w(0.0).grow(1.0));
         } else {
             line = line.child(group.w_full().max_w(660.0).child(wire(stories, theme)));
         }
         stack = stack.child(line);
+        row_idx += 1;
     }
     stack
 }
@@ -670,7 +683,7 @@ fn panel(theme: &Theme, wide: bool) -> El {
 }
 
 fn wire(stories: Vec<El>, theme: &Theme) -> El {
-    let mut list = col().min_w(0.0).grow(1.0).justify_between().gap(10.0);
+    let mut list = col().w_full().min_w(0.0).gap(10.0);
     for (idx, story) in stories.into_iter().enumerate() {
         if idx > 0 {
             list = list.child(el().w_full().h(1.0).fill(theme.line));
@@ -686,6 +699,8 @@ fn render_news_story<S: 'static>(
     story: &NewsStory,
     open: bool,
     wide: bool,
+    lead: bool,
+    ui_locale: UiLocale,
     badge: Option<El>,
     image: Option<(&CachedImage, &rune::Image)>,
     reduced_motion: bool,
@@ -700,16 +715,21 @@ fn render_news_story<S: 'static>(
     let key_a11y = key_owned.clone();
 
     let default_open = true;
-    let lead = badge.is_some();
     let detail_font = TextStyle::new(if lead { 15.0 } else { 13.5 }, 400.0).family(FAMILY_SANS);
     let title_size = match (lead, wide) {
         (true, true) => 26.0,
         (true, false) => 21.0,
         _ => 16.0,
     };
-    let title_font = TextStyle::new(title_size, 600.0)
-        .family(FAMILY_SANS)
-        .lh(title_size * 1.25);
+    let title_font = if lead && !theme.is_pixel() && ui_locale == UiLocale::En {
+        TextStyle::new(title_size, 500.0)
+            .family(FAMILY_SERIF)
+            .lh(title_size * 1.22)
+    } else {
+        TextStyle::new(title_size, 600.0)
+            .family(FAMILY_SANS)
+            .lh(title_size * 1.25)
+    };
     let mut copy_col = col().min_w(0.0).gap(if lead { 8.0 } else { 5.0 });
     if lead && !wide {
         copy_col = copy_col.w_full();
@@ -854,12 +874,13 @@ fn render_news_story<S: 'static>(
         }
     }
     if has_sources {
-        if lead && wide {
-            copy_col = copy_col.child(spacer());
-        }
         copy_col = copy_col.child(source_row);
     }
-    let base = if lead && !wide { col() } else { row() };
+    let base = match (lead, wide) {
+        (true, true) => row().items_center(),
+        (true, false) => col(),
+        _ => row(),
+    };
     let base = base.key(story_key).w_full().min_w(0.0);
     let Some((img, loaded)) = image else {
         return base.child(copy_col);
