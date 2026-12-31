@@ -69,6 +69,7 @@ function createSwHarness({
   stores = new Map(),
   clientsList = [],
   customFetch = null,
+  onDeleteCache = null,
   throwOnOpen = false,
   throwOnMatch = false,
   throwOnPut = false,
@@ -109,6 +110,7 @@ function createSwHarness({
       return [...stores.keys()];
     },
     async delete(name) {
+      if (onDeleteCache) await onDeleteCache(name);
       return stores.delete(name);
     },
   };
@@ -179,7 +181,7 @@ function createSwHarness({
   };
   vm.runInNewContext(swCode, sandbox);
 
-  async function dispatchFetch(pathname, { mode = 'cors', destination = '' } = {}) {
+  function startFetch(pathname, { mode = 'cors', destination = '' } = {}) {
     const url = 'https://gm.example.test' + pathname;
     let responded = null;
     const waits = [];
@@ -192,8 +194,13 @@ function createSwHarness({
         waits.push(p);
       },
     });
+    return { responded, waits };
+  }
+
+  async function dispatchFetch(pathname, { mode = 'cors', destination = '', awaitWaitUntil = true } = {}) {
+    const { responded, waits } = startFetch(pathname, { mode, destination });
     const resp = responded ? await responded : null;
-    await Promise.all(waits);
+    if (awaitWaitUntil) await Promise.all(waits);
     return resp;
   }
 
@@ -212,6 +219,7 @@ function createSwHarness({
   return {
     stores,
     fetchedUrls,
+    startFetch,
     dispatchFetch,
     dispatchMessage,
     setClients(next) {
@@ -1781,7 +1789,10 @@ test('SW Rune offline refresh caches /api/offline JSON, Rune offline shells, san
         );
       }
       if (pathname === mediaPath) {
-        return makeResp(url, 'WEBP-BYTES', { status: 200, headers: { 'content-type': 'image/webp' } });
+        return makeResp(url, 'WEBP-BYTES', {
+          status: 200,
+          headers: { 'content-type': 'image/webp', 'x-goodmorning-owner': 'owner-abc' },
+        });
       }
       return makeResp(url, 'ok', { status: 200 });
     },
@@ -1875,19 +1886,31 @@ test('SW keepMedia blocks opaqueredirect, 401/403, mismatched owner, and non-ima
     assert.ok(!authLoss.sw.stores.has('offline-owner-a'), `HTTP ${status} on media must purge offline cache`);
   }
 
-  // 3. Mismatched X-GoodMorning-Owner on media must purge offline cache.
+  // 3. Mismatched X-GoodMorning-Owner on media (account switch between bootstrap and keepMedia) must purge offline cache.
   const wrongOwner = await runMediaCase((url, makeResp) =>
     makeResp(url, 'WEBP', { status: 200, headers: { 'content-type': 'image/webp', 'x-goodmorning-owner': 'owner-b' } }),
   );
-  assert.ok(!wrongOwner.sw.stores.has('offline-owner-a'), 'Mismatched owner on media must purge offline cache');
+  assert.ok(!wrongOwner.sw.stores.has('offline-owner-a'), 'Mismatched owner on media must purge offline-owner-a');
+  assert.ok(!wrongOwner.sw.stores.has('offline-owner-b'), 'Mismatched owner on media must not create offline-owner-b');
 
   // 4. 200 text/html (non-image payload) must never be cached under the media URL.
   const htmlMedia = await runMediaCase((url, makeResp) =>
-    makeResp(url, '<html>login csrf</html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    makeResp(url, '<html>login csrf</html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'x-goodmorning-owner': 'owner-a' },
+    }),
   );
   const store = htmlMedia.sw.stores.get('offline-owner-a');
   assert.ok(store, 'Non-image 200 leaves existing owner cache intact but refuses to store HTML');
   assert.ok(!store.has(mediaPath), 'Non-image text/html must never enter media cache');
+
+  // 5. 200 image/webp WITHOUT X-GoodMorning-Owner must NOT be cached.
+  const untaggedMedia = await runMediaCase((url, makeResp) =>
+    makeResp(url, 'WEBP-UNTAGGED', { status: 200, headers: { 'content-type': 'image/webp' } }),
+  );
+  const untaggedStore = untaggedMedia.sw.stores.get('offline-owner-a');
+  assert.ok(untaggedStore, 'Untagged media refuses caching without wiping existing owner cache');
+  assert.ok(!untaggedStore.has(mediaPath), 'Untagged 200 image/webp must never enter media cache');
 });
 
 test('SW immediately reconciles owner on foreground responses and purges on mid-refresh owner mismatch', async () => {
@@ -2112,4 +2135,219 @@ test('SW preserves cached offline shell on preflight 503, caches boot-guard.js, 
   const guardResp = await sw.dispatchFetch('/rune-app/boot-guard.js', { destination: 'script' });
   assert.equal(guardResp.status, 200);
   assert.equal(await guardResp.text(), 'window.__gmBootGuard = true;');
+});
+
+test('SW reconciles mismatched-owner 503 BEFORE fallback on navigation, offline API, and personal media', async () => {
+  const mediaPath = `/media/${'f'.repeat(64)}.webp`;
+  const makeAliceStores = () =>
+    new Map([
+      [
+        'offline-alice',
+        new Map([
+          [
+            '/api/offline/gm',
+            {
+              status: 200,
+              ok: true,
+              headers: new Map([['content-type', 'application/json']]),
+              text: async () => JSON.stringify({ kind: 'gm', greeting: 'Alice secret', timezone: 'UTC' }),
+              json: async () => ({ kind: 'gm', greeting: 'Alice secret', timezone: 'UTC' }),
+            },
+          ],
+          [
+            '/offline/gm',
+            {
+              status: 200,
+              ok: true,
+              headers: new Map([['content-type', 'text/html']]),
+              text: async () => '<!doctype html><html data-gm-rune-shell="1">Alice Shell</html>',
+            },
+          ],
+          [
+            '/api/ui/bootstrap',
+            {
+              status: 200,
+              ok: true,
+              headers: new Map([['content-type', 'application/json']]),
+              text: async () => JSON.stringify({ csrf: '', owner: { username: 'alice' } }),
+              json: async () => ({ csrf: '', owner: { username: 'alice' } }),
+            },
+          ],
+          [
+            mediaPath,
+            {
+              status: 200,
+              ok: true,
+              headers: new Map([['content-type', 'image/webp']]),
+              text: async () => 'ALICE-PRIVATE-IMAGE',
+            },
+          ],
+        ]),
+      ],
+    ]);
+
+  // 1. Mismatched-owner 503 on /api/offline/gm must purge offline-alice and return Bob's 503 (NOT Alice's JSON).
+  {
+    const stores = makeAliceStores();
+    const sw = createSwHarness({
+      stores,
+      customFetch: async (url, makeResp) =>
+        makeResp(url, JSON.stringify({ error: 'Bob preflight 503' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'bob' },
+        }),
+    });
+    const resp = await sw.dispatchFetch('/api/offline/gm');
+    assert.equal(resp.status, 503, 'Bob must receive 503, never Alice cached JSON');
+    assert.equal((await resp.json()).error, 'Bob preflight 503');
+    assert.ok(!stores.has('offline-alice'), 'Mismatched-owner 503 on /api/offline/gm must purge offline-alice');
+  }
+
+  // 2. Mismatched-owner 503 on navigation / must purge offline-alice and return Bob's 503 (NOT Alice's shell).
+  {
+    const stores = makeAliceStores();
+    const sw = createSwHarness({
+      stores,
+      customFetch: async (url, makeResp) =>
+        makeResp(url, '<html>Bob unavailable 503</html>', {
+          status: 503,
+          headers: { 'content-type': 'text/html', 'x-goodmorning-owner': 'bob' },
+        }),
+    });
+    const resp = await sw.dispatchFetch('/', { mode: 'navigate' });
+    assert.equal(resp.status, 503, 'Bob must receive 503, never Alice cached shell');
+    assert.equal(await resp.text(), '<html>Bob unavailable 503</html>');
+    assert.ok(!stores.has('offline-alice'), 'Mismatched-owner 503 on navigation must purge offline-alice');
+  }
+
+  // 3. Mismatched-owner 503 on personal media must purge offline-alice and return Bob's 503 (NOT Alice's image).
+  {
+    const stores = makeAliceStores();
+    const sw = createSwHarness({
+      stores,
+      customFetch: async (url, makeResp) =>
+        makeResp(url, 'Bob media unavailable', {
+          status: 503,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'bob' },
+        }),
+    });
+    const resp = await sw.dispatchFetch(mediaPath, { destination: 'image' });
+    assert.equal(resp.status, 503, 'Bob must receive 503, never Alice cached media');
+    assert.ok(!stores.has('offline-alice'), 'Mismatched-owner 503 on media must purge offline-alice');
+  }
+
+  // 4. Same-owner 503 (Alice) and ownerless 503 (NGINX outage) still serve Alice's cached data.
+  for (const headers of [
+    { 'content-type': 'application/json', 'x-goodmorning-owner': 'alice' },
+    { 'content-type': 'text/html' },
+  ]) {
+    const stores = makeAliceStores();
+    const sw = createSwHarness({
+      stores,
+      customFetch: async (url, makeResp) => makeResp(url, 'outage', { status: 503, headers }),
+    });
+    const apiResp = await sw.dispatchFetch('/api/offline/gm');
+    assert.equal(apiResp.status, 200);
+    assert.equal((await apiResp.json()).greeting, 'Alice secret');
+    const navResp = await sw.dispatchFetch('/', { mode: 'navigate' });
+    assert.equal(navResp.status, 200);
+    assert.ok((await navResp.text()).includes('Alice Shell'));
+    assert.ok(stores.has('offline-alice'));
+  }
+});
+
+test('SW awaits owner purge before delivering responses and serializes concurrent offline fallbacks behind delayed caches.delete', async () => {
+  const stores = new Map([
+    [
+      'offline-alice',
+      new Map([
+        [
+          '/api/offline/gm',
+          {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'application/json']]),
+            text: async () => JSON.stringify({ kind: 'gm', greeting: 'Alice private', timezone: 'UTC' }),
+            json: async () => ({ kind: 'gm', greeting: 'Alice private', timezone: 'UTC' }),
+          },
+        ],
+        [
+          '/offline/gm',
+          {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'text/html']]),
+            text: async () => '<!doctype html><html data-gm-rune-shell="1">Alice Shell</html>',
+          },
+        ],
+      ]),
+    ],
+  ]);
+
+  let offline = false;
+  let deleteStartedResolve;
+  const deleteStarted = new Promise((r) => {
+    deleteStartedResolve = r;
+  });
+  let releaseDelete;
+  const deleteGate = new Promise((r) => {
+    releaseDelete = r;
+  });
+
+  const sw = createSwHarness({
+    stores,
+    onDeleteCache: async (name) => {
+      if (name === 'offline-alice') {
+        deleteStartedResolve();
+        await deleteGate;
+      }
+    },
+    customFetch: async (url, makeResp) => {
+      if (offline) throw new Error('Network offline');
+      return makeResp(url, JSON.stringify({ csrf: 'bob-csrf', owner: { username: 'bob' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'bob' },
+      });
+    },
+  });
+
+  // Start Bob's foreground bootstrap fetch WITHOUT awaiting waitUntil.
+  const fg = sw.startFetch('/api/ui/bootstrap?page=gm');
+  let fgResolved = false;
+  const fgDone = fg.responded.then((resp) => {
+    fgResolved = true;
+    return resp;
+  });
+
+  // Wait until caches.delete('offline-alice') is actively in flight and blocked on deleteGate.
+  await deleteStarted;
+  assert.equal(fgResolved, false, 'Foreground response must wait for reconcileOwner() purge before resolving');
+  assert.ok(stores.has('offline-alice'), 'Sanity check: delete is still blocked on deleteGate');
+
+  // While caches.delete is still in flight (and waitUntil has NOT been awaited), go offline and fire
+  // concurrent offline fallback requests for Bob.
+  offline = true;
+  let fallbackApiResolved = false;
+  let fallbackNavResolved = false;
+  const fallbackApi = sw.startFetch('/api/offline/gm').responded.then((resp) => {
+    fallbackApiResolved = true;
+    return resp;
+  });
+  const fallbackNav = sw.startFetch('/gm', { mode: 'navigate' }).responded.then((resp) => {
+    fallbackNavResolved = true;
+    return resp;
+  });
+
+  // Flush microtasks: concurrent fallbacks MUST block on pendingForget instead of reading offline-alice.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fallbackApiResolved, false, 'Concurrent offline API fallback must wait behind in-flight purge');
+  assert.equal(fallbackNavResolved, false, 'Concurrent offline nav fallback must wait behind in-flight purge');
+
+  // Now allow caches.delete('offline-alice') to complete.
+  releaseDelete();
+  const [fgResp, apiResp, navResp] = await Promise.all([fgDone, fallbackApi, fallbackNav]);
+  assert.equal(fgResp.status, 200);
+  assert.ok(!stores.has('offline-alice'), 'offline-alice must be deleted');
+  assert.equal(apiResp.type, 'error', 'Concurrent offline API fallback must NEVER observe Alice cache');
+  assert.equal(navResp.type, 'error', 'Concurrent offline nav fallback must NEVER observe Alice shell');
 });

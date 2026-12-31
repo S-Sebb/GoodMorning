@@ -3455,12 +3455,19 @@ def handler_for(gateway):
         def unavailable(self, session=None, host=None, *, pending=False):
             message = BACKEND_PENDING if pending else BACKEND_UNAVAILABLE
             path = urlsplit(self.path).path
+            owner = (
+                hashlib.sha256(
+                    ("offline-owner:" + session["user_id"]).encode()
+                ).hexdigest()[:32]
+                if session and session.get("user_id")
+                else None
+            )
             if (
                 not session
                 or not session.get("user_id")
                 or not PAGE_ROUTES.fullmatch(path)
             ):
-                return self.respond({"error": message}, 503)
+                return self.respond({"error": message}, 503, owner=owner)
             title = (
                 "Secretary setup pending"
                 if pending
@@ -3490,7 +3497,7 @@ def handler_for(gateway):
             data = gateway.icons.rewrite(
                 ui.page(source, session["csrf"], path)
             ).encode()
-            return self.respond(data, 503, "text/html; charset=utf-8")
+            return self.respond(data, 503, "text/html; charset=utf-8", owner=owner)
 
         def maintenance_html(self):
             return self.respond(
@@ -4041,6 +4048,13 @@ def handler_for(gateway):
                     vary_header = ", ".join(vary_tokens)
                 else:
                     vary_header = headers.get("Vary")
+                proxy_owner = (
+                    None
+                    if static
+                    else hashlib.sha256(
+                        ("offline-owner:" + session["user_id"]).encode()
+                    ).hexdigest()[:32]
+                )
                 return self.respond(
                     data,
                     status,
@@ -4049,6 +4063,7 @@ def handler_for(gateway):
                     if (static or private_revalidated_json) and backend_cache
                     else "no-store",
                     etag=backend_etag if (static or private_revalidated_json) else None,
+                    owner=proxy_owner,
                     vary=vary_header,
                 )
             except Limited as error:

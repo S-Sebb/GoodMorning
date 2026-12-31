@@ -26,6 +26,9 @@ let lastCommittedSyncSeq = 0;
 let refreshing = null;
 let again = false;
 let quiet = null;
+// Tracks in-flight offline cache purges and owner reconciliations so concurrent fallback reads
+// wait for any pending deletion without deadlocking re-entrant purges.
+const activePurges = new Set();
 // Raised whenever the copies are forgotten, so a refresh already under way never writes them back.
 let generation = 0;
 
@@ -64,35 +67,47 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then(response => {
-      if (failed(response)) return offlineNavigate(request, response);
+    event.respondWith((async () => {
+      let response;
+      try {
+        response = await fetch(request);
+      } catch {
+        return offlineNavigate(request);
+      }
       // The sign-in page means nobody is signed in here; the password page may mean a password change is due.
       // Neither waits, so a connection lost right after never leaves the copies behind.
       const path = url.pathname;
       const finalPath = response.url ? new URL(response.url, self.location.origin).pathname : path;
       if (response.status === 401 || response.status === 403 || (response.ok && (path === '/login' || finalPath === '/login'))) {
-        event.waitUntil(forgetAll());
-      } else {
-        event.waitUntil(
-          reconcileOwner(response).then(() => (response.ok && path === '/password' ? update() : updateWhenQuiet()))
-        );
+        await forgetAll();
+        return response;
       }
+      // Always reconcile owner BEFORE checking 502/503/504 fallback or returning the response so an
+      // owner-tagged response (including preflight/unavailable 503) for another account purges the
+      // prior account's offline cache immediately instead of serving it.
+      await reconcileOwner(response);
+      if (failed(response)) return offlineNavigate(request, response);
+      event.waitUntil(response.ok && path === '/password' ? update() : updateWhenQuiet());
       return response;
-    }, () => offlineNavigate(request)));
+    })());
     return;
   }
   if (OFFLINE_APIS.includes(url.pathname) || url.pathname === BOOTSTRAP_API) {
-    event.respondWith(fetch(request).then(response => {
+    event.respondWith((async () => {
+      let response;
+      try {
+        response = await fetch(request);
+      } catch {
+        return offlineApi(url.pathname);
+      }
       if (response.status === 401 || response.status === 403) {
-        event.waitUntil(forgetAll());
+        await forgetAll();
         return response;
       }
+      await reconcileOwner(response);
       if (failed(response)) return offlineApi(url.pathname, response);
-      if (response.headers?.get?.('X-GoodMorning-Owner')) {
-        event.waitUntil(reconcileOwner(response));
-      }
       return response;
-    }, () => offlineApi(url.pathname)));
+    })());
     return;
   }
   if (MEDIA_URL_RE.test(url.pathname) || ['style', 'script', 'font', 'image'].includes(request.destination)) {
@@ -113,13 +128,21 @@ self.addEventListener('fetch', event => {
       }
       return otherwise;
     };
-    event.respondWith(fetch(request).then(response => {
-      if (failed(response)) return keptFile(response);
-      if (response.headers?.get?.('X-GoodMorning-Owner')) {
-        event.waitUntil(reconcileOwner(response));
+    event.respondWith((async () => {
+      let response;
+      try {
+        response = await fetch(request);
+      } catch {
+        return keptFile(Response.error());
       }
+      if ((response.status === 401 || response.status === 403) && MEDIA_URL_RE.test(url.pathname)) {
+        await forgetAll();
+        return response;
+      }
+      await reconcileOwner(response);
+      if (failed(response)) return keptFile(response);
       return response;
-    }, () => keptFile(Response.error())));
+    })());
   }
 });
 
@@ -627,18 +650,22 @@ async function warmBootGuard() {
 }
 
 // Immediately clears stale offline caches when a foreground response names a different account owner,
-// closing any cross-account offline read window before a deferred refresh runs.
-async function reconcileOwner(response) {
+// closing any cross-account offline read window before a deferred refresh runs. Registered in
+// `activePurges` synchronously so concurrent fallback reads wait for any in-flight purge.
+function reconcileOwner(response) {
   const responseOwner = response?.headers?.get?.('X-GoodMorning-Owner');
-  if (!responseOwner) return;
-  try {
-    const names = (await caches.keys()).filter(key => key.startsWith(PREFIX));
-    if (names.some(name => name !== PREFIX + responseOwner)) {
-      await forgetAll();
+  if (!responseOwner) return Promise.resolve();
+  return trackOfflinePurge(async () => {
+    try {
+      const names = (await caches.keys()).filter(key => key.startsWith(PREFIX));
+      if (names.some(name => name !== PREFIX + responseOwner)) {
+        cancelPendingRefresh();
+        await deleteOfflineCaches();
+      }
+    } catch {
+      // Ignore Cache Storage errors.
     }
-  } catch {
-    // Ignore Cache Storage errors.
-  }
+  });
 }
 
 // Cache-first storage for immutable bundle and shared/static assets. Direct fetches NEVER
@@ -719,12 +746,7 @@ function updateWhenQuiet() {
   return waiting.settled;
 }
 
-async function kept() {
-  const name = (await caches.keys()).find(key => key.startsWith(PREFIX));
-  return name && caches.open(name);
-}
-
-function forgetAll() {
+function cancelPendingRefresh() {
   generation++;
   again = false;
   if (quiet) {
@@ -733,11 +755,47 @@ function forgetAll() {
     quiet = null;
     waiting.done();
   }
+}
+
+async function deleteOfflineCaches(except) {
+  try {
+    for (const name of await caches.keys()) {
+      if (name.startsWith(PREFIX) && name !== except) await caches.delete(name);
+    }
+  } catch {
+    // Ignore Cache Storage errors.
+  }
+}
+
+function trackOfflinePurge(work) {
+  let promise;
+  promise = Promise.resolve()
+    .then(work)
+    .catch(() => {})
+    .finally(() => { activePurges.delete(promise); });
+  activePurges.add(promise);
+  return promise;
+}
+
+async function waitForOfflinePurges() {
+  while (activePurges.size > 0) {
+    await Promise.all([...activePurges]);
+  }
+}
+
+async function kept() {
+  await waitForOfflinePurges();
+  const name = (await caches.keys()).find(key => key.startsWith(PREFIX));
+  return name && caches.open(name);
+}
+
+function forgetAll() {
+  cancelPendingRefresh();
   return forget();
 }
 
-async function forget(except) {
-  for (const name of await caches.keys()) if (name.startsWith(PREFIX) && name !== except) await caches.delete(name);
+function forget(except) {
+  return trackOfflinePurge(() => deleteOfflineCaches(except));
 }
 
 async function readJsonEntry(response) {
@@ -946,6 +1004,7 @@ async function keepMedia(cache, owner, stale) {
         await forgetAll();
         return;
       }
+      if (!mediaOwner) return;
       const contentType = (response.headers?.get?.('Content-Type') || '').toLowerCase();
       if (response.status === 200 && contentType.startsWith('image/') && !stale()) {
         await cache.put(pathname, response);

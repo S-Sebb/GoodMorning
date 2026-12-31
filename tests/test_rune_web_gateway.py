@@ -549,6 +549,116 @@ function runHarness(opts = {}) {
                 urlopen(base + "/gm")
             self.assertEqual(err.exception.code, 503)
 
+    def test_personal_media_and_avatar_responses_carry_owner_header(self):
+        import io
+
+        from PIL import Image
+
+        from goodmorning.web import avatar_images
+
+        runtime = self.root / "media-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        daily = runtime / "daily"
+        daily.mkdir()
+        (daily / "2026-10-13.gm.json").write_text(GM, encoding="utf-8")
+
+        # Stage a valid WebP image in browser-images/objects/<sha256>.webp and a custom avatar PNG.
+        webp_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (120, 160, 200)).save(webp_buf, format="WEBP")
+        webp_bytes = webp_buf.getvalue()
+        webp_hash = hashlib.sha256(webp_bytes).hexdigest()
+        objects_dir = runtime / "browser-images" / "objects"
+        objects_dir.mkdir(parents=True)
+        (objects_dir / f"{webp_hash}.webp").write_bytes(webp_bytes)
+
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (64, 64), (200, 120, 80, 255)).save(png_buf, format="PNG")
+        avatar_images.save_image(runtime, png_buf.getvalue(), "day")
+        avatar_digest = avatar_images.read_digest(runtime, "day")
+        self.assertTrue(avatar_digest)
+
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 10, 0, tzinfo=UTC))
+        standalone = start_server(app)
+        self.addCleanup(standalone.server_close)
+        self.addCleanup(standalone.shutdown)
+        base = f"http://127.0.0.1:{standalone.server_port}"
+
+        media_paths = (
+            f"/media/{webp_hash}.webp",
+            f"/media/thumb-v1/{webp_hash}.webp",
+            f"/d/2026-10-13/media/{webp_hash}.webp",
+            f"/api/avatar/image/{avatar_digest}.png",
+        )
+
+        # 1. Standalone briefing_server.py attaches matching X-GoodMorning-Owner to personal media & avatar routes.
+        with urlopen(base + "/api/ui/bootstrap?page=gm") as resp:
+            local_owner = resp.headers.get("X-GoodMorning-Owner")
+            self.assertTrue(local_owner)
+        for path in media_paths:
+            with urlopen(base + path) as resp:
+                self.assertEqual(resp.status, 200, path)
+                self.assertEqual(
+                    resp.headers.get("X-GoodMorning-Owner"),
+                    local_owner,
+                    f"Standalone {path} must carry X-GoodMorning-Owner",
+                )
+
+        # 2. Hosted briefing_gateway.py attaches the authenticated user's X-GoodMorning-Owner to
+        #    personal media, avatar, and authenticated unavailable (503) responses — never to public/unauth routes.
+        backend = start_server(
+            app, gateway_key=self.key, public_origins=("https://gm.example.test",)
+        )
+        self.addCleanup(backend.server_close)
+        self.addCleanup(backend.shutdown)
+        (self.root / "backends.json").write_text(
+            json.dumps({self.id: {"port": backend.server_port, "key": self.key}}),
+            encoding="utf-8",
+        )
+
+        # Unauthenticated public routes never emit X-GoodMorning-Owner.
+        st_login, hdr_login, _ = self.request("/login")
+        self.assertEqual(st_login, 200)
+        self.assertNotIn("X-GoodMorning-Owner", hdr_login)
+        static_path = next(iter(self.gateway.icons.paths))
+        st_asset, hdr_asset, _ = self.request(static_path)
+        self.assertEqual(st_asset, 200)
+        self.assertNotIn("X-GoodMorning-Owner", hdr_asset)
+
+        self.permanent()
+        st_boot, hdr_boot, _ = self.request("/api/ui/bootstrap?page=gm")
+        self.assertEqual(st_boot, 200)
+        gw_owner = hdr_boot.get("X-GoodMorning-Owner")
+        self.assertTrue(gw_owner)
+
+        for path in media_paths:
+            st, hdrs, body = self.request(path)
+            self.assertEqual(st, 200, path)
+            self.assertTrue(body, path)
+            self.assertEqual(
+                hdrs.get("X-GoodMorning-Owner"),
+                gw_owner,
+                f"Gateway {path} must carry authenticated user's X-GoodMorning-Owner",
+            )
+
+        # Authenticated gateway unavailable (503) also carries the authenticated user's X-GoodMorning-Owner
+        # so sw.js reconciles account changes before falling back on 503.
+        orig_proxy = self.gateway.proxy
+        self.gateway.proxy = lambda user, *args: (
+            503,
+            {"Content-Type": "application/json"},
+            b'{"error":"Unavailable"}',
+        )
+        try:
+            st503, hdr503, _ = self.request("/")
+            self.assertEqual(st503, 503)
+            self.assertEqual(hdr503.get("X-GoodMorning-Owner"), gw_owner)
+        finally:
+            self.gateway.proxy = orig_proxy
+
     def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
         self.permanent()
         # Missing / invalid CSRF must be rejected without Clear-Site-Data.

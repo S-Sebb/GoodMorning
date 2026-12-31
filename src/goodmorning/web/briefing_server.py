@@ -2124,8 +2124,16 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if avatar_image:
                     image = find_image(app.runtime, avatar_image[1])
                     if image:
-                        return self.respond(image, content_type="image/png")
-                    return self.respond({"error": "Not found"}, 404)
+                        return self.respond(
+                            image,
+                            content_type="image/png",
+                            owner=ui_json.local_owner_tag(app.runtime),
+                        )
+                    return self.respond(
+                        {"error": "Not found"},
+                        404,
+                        owner=ui_json.local_owner_tag(app.runtime),
+                    )
                 if path == "/api/release":
                     return self.respond(release_info(), compress=True)
                 if path == "/api/release/seen":
@@ -2364,6 +2372,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 thumbnail = re.fullmatch(r"/media/thumb-v1/([a-f0-9]{64}\.webp)", path)
                 if thumbnail:
@@ -2373,6 +2382,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 media = re.fullmatch(
                     r"/d/(\d{4}-\d{2}-\d{2})/(media/[a-f0-9]+\.webp)", path
@@ -2389,6 +2399,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 resource = app.resources.paths.get(path)
                 if resource:
