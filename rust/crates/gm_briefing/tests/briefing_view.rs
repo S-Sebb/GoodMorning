@@ -250,6 +250,11 @@ fn news_panel_harness(counts: &[usize], width: f32) -> UiTestHarness<TestHost> {
             let mut block = template.clone();
             block.category = format!("Category {idx}");
             block.stories = vec![template.stories[0].clone(); count];
+            for (index, story) in block.stories.iter_mut().enumerate() {
+                if index % 2 == 0 {
+                    story.summary = story.summary.repeat(5);
+                }
+            }
             block.story_count = count;
             BriefingBlock::News(block)
         })
@@ -264,49 +269,103 @@ fn news_panel_harness(counts: &[usize], width: f32) -> UiTestHarness<TestHost> {
 }
 
 #[test]
-fn wire_stories_without_decoded_images_reserve_thumbnail_space() {
-    for (width, size) in [(1280.0, [104.0, 66.0]), (390.0, [84.0, 54.0])] {
-        let h = news_panel_harness(&[2], width);
+fn news_grid_aligns_banners_headlines_and_sources_across_uneven_cards() {
+    for (counts, width) in [(&[5, 4][..], 1280.0), (&[3][..], 900.0)] {
+        let h = news_panel_harness(counts, width);
         assert!(h.presented("news-lead-section-6").is_none());
-        for index in 0..2 {
-            let rect = rect_of(
-                &h,
-                &format!("news-story-section-6-0-{index}-thumb-fallback"),
-            );
-            assert_eq!(&rect[2..], &size);
+        let rows = if width > 1000.0 {
+            vec![(0, 0, 3), (0, 3, 2), (1, 0, 2), (1, 2, 2)]
+        } else {
+            vec![(0, 0, 2), (0, 2, 1)]
+        };
+        let mut bottom = 0.0;
+        for (category, start, count) in rows {
+            let prefix = format!("news-story-section-6-{category}-");
+            let first = rect_of(&h, &format!("{prefix}{start}"));
+            assert!(first[1] > bottom);
+            bottom = first[1] + first[3];
+            let source_y = rect_of(&h, &format!("{prefix}{start}-src-0"))[1];
+            let headline_y = rect_of(&h, &format!("{prefix}{start}-toggle"))[1];
+            for index in start..start + count {
+                let key = format!("{prefix}{index}");
+                let card = rect_of(&h, &key);
+                let thumb = rect_of(&h, &format!("{key}-thumb-fallback"));
+                assert_eq!((card[1], card[3]), (first[1], first[3]));
+                assert!((card[2] - first[2]).abs() <= 1.0);
+                assert!((thumb[2] - card[2]).abs() <= 2.0);
+                assert_eq!(thumb[3], if count == 3 { 152.0 } else { 168.0 });
+                assert_eq!(thumb[1], first[1]);
+                assert_eq!(rect_of(&h, &format!("{key}-toggle"))[1], headline_y);
+                assert_eq!(rect_of(&h, &format!("{key}-src-0"))[1], source_y);
+                let body = rect_of(&h, &format!("{key}-body"));
+                assert!(body[1] + body[3] <= source_y);
+            }
+        }
+        if width < 1000.0 {
+            let last = rect_of(&h, "news-story-section-6-0-2");
+            let first = rect_of(&h, "news-story-section-6-0-0");
+            assert_eq!((first[0], first[2]), (last[0], last[2]));
         }
         h.assert_a11y_no_horizontal_overflow();
     }
 }
 
 #[test]
-fn news_panels_share_height_without_stretching_the_shorter_wire() {
-    let h = news_panel_harness(&[3, 2], 1280.0);
-    let left = rect_of(&h, "news-group-section-6-0");
-    let right = rect_of(&h, "news-group-section-6-1");
-    assert!((left[3] - right[3]).abs() < 1.0);
-    let first = rect_of(&h, "news-story-section-6-1-0");
-    let second = rect_of(&h, "news-story-section-6-1-1");
-    let gap = second[1] - first[1] - first[3];
-    assert!(
-        (gap - 21.0).abs() < 1.0,
-        "expected a divider and two 10pt gaps, got {gap}"
-    );
+fn single_news_card_is_bounded_or_matches_the_adjacent_category_grid() {
+    let sole = news_panel_harness(&[1], 1280.0);
+    assert_eq!(rect_of(&sole, "news-story-section-6-0-0")[2], 580.0);
+    let grouped = news_panel_harness(&[1, 2], 1280.0);
+    let first = rect_of(&grouped, "news-story-section-6-0-0");
+    let next = rect_of(&grouped, "news-story-section-6-1-0");
+    assert_eq!((first[0], first[2]), (next[0], next[2]));
 }
 
 #[test]
-fn news_panels_align_a_trailing_single_with_the_first_column_on_narrow_desktop() {
-    let h = news_panel_harness(&[1, 1, 1], 900.0);
-    let left = rect_of(&h, "news-group-section-6-0");
-    let right = rect_of(&h, "news-group-section-6-1");
-    let last = rect_of(&h, "news-group-section-6-2");
-    assert_eq!(left[1], right[1]);
-    assert!(last[1] >= left[1] + left[3]);
-    assert_eq!(last[0], left[0]);
-    assert!(
-        (last[2] - left[2]).abs() < 1.0,
-        "first panel {left:?}, trailing panel {last:?}"
-    );
+fn compact_news_summary_uses_the_whole_card_below_the_image() {
+    let h = news_panel_harness(&[2], 390.0);
+    let key = "news-story-section-6-0-0";
+    let thumb = rect_of(&h, &format!("{key}-thumb-fallback"));
+    let body = rect_of(&h, &format!("{key}-body"));
+    assert_eq!(&thumb[2..], &[84.0, 56.0]);
+    assert!(body[1] >= thumb[1] + thumb[3]);
+    assert_eq!(body[0] + body[2], thumb[0] + thumb[2]);
+    h.assert_a11y_no_horizontal_overflow();
+}
+
+#[test]
+fn news_lead_keeps_the_remaining_categories_in_edition_order() {
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    ed.sections.retain(|s| s.section_type == "news");
+    let [BriefingBlock::News(ai), BriefingBlock::News(world)] =
+        ed.sections[0].blocks.as_mut_slice()
+    else {
+        panic!("expected two news categories")
+    };
+    ai.category = "AI".into();
+    ai.country_code = None;
+    let src = ai.stories[0].image.as_ref().unwrap().src.clone();
+    ai.stories = vec![ai.stories[0].clone(); 4];
+    ai.story_count = 4;
+    world.category = "World".into();
+    world.stories = vec![world.stories[0].clone(); 4];
+    world.story_count = 4;
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+    let mut state = BriefingViewState::from_edition(ed, Appearance::default(), Locale::En);
+    state.loaded_media.insert(src, decoded_thumbnail());
+    let h = build_harness(state, (1280.0, 1200.0));
+    let lead = rect_of(&h, "news-lead-section-6");
+    let ai = rect_of(&h, "news-group-section-6-0");
+    let world = rect_of(&h, "news-group-section-6-1");
+    assert!(ai[1] >= lead[1] + lead[3] && world[1] >= ai[1] + ai[3]);
+    assert_eq!(rect_of(&h, "news-story-section-6-0-0-thumb")[3], 214.0);
+    for i in 1..4 {
+        assert_eq!(
+            rect_of(&h, &format!("news-story-section-6-0-{i}-thumb"))[3],
+            152.0
+        );
+    }
     h.assert_a11y_no_horizontal_overflow();
 }
 
