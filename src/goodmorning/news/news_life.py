@@ -1277,9 +1277,9 @@ def _extract_item_image(item):
         if bing_img.startswith("http://"):
             try:
                 parsed = urllib.parse.urlparse(bing_img)
-                if (
-                    parsed.hostname or ""
-                ).lower() in _BING_THUMB_HOSTS and parsed.path.startswith("/th"):
+                if (parsed.hostname or "").lower() in _BING_THUMB_HOSTS and (
+                    parsed.path == "/th" or parsed.path.startswith("/th/")
+                ):
                     bing_img = urllib.parse.urlunparse(parsed._replace(scheme="https"))
             except ValueError:
                 bing_img = ""

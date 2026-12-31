@@ -55,6 +55,7 @@ class NewsLifeSourcingTests(unittest.TestCase):
             "http://evil.example/img.jpg",
             "http://evil.example/th",
             "http://www.bing.com/other",
+            "http://www.bing.com/thing",
         ):
             image.text = url
             self.assertIsNone(news_life._extract_item_image(item))
