@@ -468,9 +468,7 @@ def next_step(runtime, identifier, session, context, checkpoint):
             if city:
                 city_short = city.split(",", 1)[0].strip()
                 if context.get("website_language") == "zh-CN":
-                    life_label = (
-                        f"本地生活 · {city_short}" if city_short else "本地生活"
-                    )
+                    life_label = f"民生 · {city_short}" if city_short else "民生"
                 else:
                     life_label = f"Life · {city_short}" if city_short else "Life"
                 blocks.append(["news", life_label, story])

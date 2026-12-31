@@ -329,7 +329,9 @@ pub(crate) fn is_life_block(block: &NewsBlock) -> bool {
     {
         Some(&trimmed[4..])
     } else {
-        trimmed.strip_prefix("本地生活")
+        trimmed
+            .strip_prefix("民生")
+            .or_else(|| trimmed.strip_prefix("本地生活"))
     };
     let Some(rest) = rest else {
         return false;
@@ -882,10 +884,11 @@ fn render_news_story<S: 'static>(
         _ => row(),
     };
     let base = base.key(story_key).w_full().min_w(0.0);
-    let Some((img, loaded)) = image else {
-        return base.child(copy_col);
+    let thumb = match image {
+        Some((img, loaded)) => render_news_thumbnail(img, loaded, wide, lead, theme),
+        None if !lead => render_news_fallback_thumbnail(story_key, wide, theme),
+        None => return base.child(copy_col),
     };
-    let thumb = render_news_thumbnail(img, loaded, wide, lead, theme);
     if lead {
         base.gap(if wide { 20.0 } else { 10.0 })
             .child(thumb)
@@ -895,13 +898,29 @@ fn render_news_story<S: 'static>(
     }
 }
 
-fn render_news_thumbnail(
-    img: &CachedImage,
-    loaded: &rune::Image,
-    wide: bool,
-    lead: bool,
-    theme: &Theme,
-) -> El {
+fn render_news_fallback_thumbnail(story_key: &str, wide: bool, theme: &Theme) -> El {
+    let ink = theme.muted;
+    let paper = theme.wash;
+    let radius = if theme.is_pixel() { 0.0 } else { 2.0 };
+    let newspaper = canvas_with(move |_, _| {
+        Shape::with_capacity(8)
+            .rounded_rect([0.0, 0.0, 30.0, 22.0], radius, ink)
+            .rounded_rect([2.0, 2.0, 26.0, 18.0], radius, paper)
+            .rect([5.0, 5.0, 20.0, 2.0], ink)
+            .rect([5.0, 10.0, 8.0, 7.0], ink)
+            .rect([16.0, 10.0, 9.0, 2.0], ink)
+            .rect([16.0, 15.0, 7.0, 2.0], ink)
+    })
+    .size(30.0, 22.0);
+    news_thumbnail_frame(wide, false, theme)
+        .key(format!("{story_key}-thumb-fallback"))
+        .a11y_hidden()
+        .items_center()
+        .justify_center()
+        .child(newspaper)
+}
+
+fn news_thumbnail_frame(wide: bool, lead: bool, theme: &Theme) -> El {
     let r = if theme.is_pixel() {
         0.0
     } else if lead {
@@ -915,18 +934,28 @@ fn render_news_thumbnail(
         1.0
     };
     let border_c = theme.line;
-    let mut frame = el()
+    let frame = el()
         .fill(theme.wash)
         .border(border_w, border_c)
         .radius(r)
         .clip_rounded(r);
-    frame = match (lead, wide) {
+    match (lead, wide) {
         (true, true) => frame.size(304.0, 171.0),
         (true, false) => frame.w_full().h(148.0),
         (false, true) => frame.size(104.0, 66.0),
         (false, false) => frame.size(84.0, 54.0),
     }
-    .shrink_by(0.0);
+    .shrink_by(0.0)
+}
+
+fn render_news_thumbnail(
+    img: &CachedImage,
+    loaded: &rune::Image,
+    wide: bool,
+    lead: bool,
+    theme: &Theme,
+) -> El {
+    let mut frame = news_thumbnail_frame(wide, lead, theme);
     if let Some(alt) = img.alt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         frame = frame.role("img").label(alt.to_string());
     } else {
@@ -957,6 +986,9 @@ mod tests {
         assert!(is_life_block(&stub_block("Life · London", None)));
         assert!(is_life_block(&stub_block("Life：London", None)));
         assert!(is_life_block(&stub_block("life - Seattle", None)));
+        assert!(is_life_block(&stub_block("民生", None)));
+        assert!(is_life_block(&stub_block("民生 · 上海", None)));
+        assert!(!is_life_block(&stub_block("民生银行", None)));
         assert!(is_life_block(&stub_block("本地生活", None)));
         assert!(is_life_block(&stub_block("本地生活 · 上海", None)));
         assert!(is_life_block(&stub_block("本地生活：上海", None)));

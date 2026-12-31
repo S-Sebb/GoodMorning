@@ -41,6 +41,24 @@ def life_item(title, hour=12, **extra):
 
 
 class NewsLifeSourcingTests(unittest.TestCase):
+    def test_only_bing_thumbnail_http_urls_are_upgraded(self):
+        import xml.etree.ElementTree as ET
+
+        item = ET.Element("item")
+        image = ET.SubElement(item, "{urn:News}Image")
+        image.text = "http://www.bing.com/th?id=ONUT.example&pid=News"
+        self.assertEqual(
+            news_life._extract_item_image(item),
+            "https://www.bing.com/th?id=ONUT.example&pid=News",
+        )
+        for url in (
+            "http://evil.example/img.jpg",
+            "http://evil.example/th",
+            "http://www.bing.com/other",
+        ):
+            image.text = url
+            self.assertIsNone(news_life._extract_item_image(item))
+
     def test_decode_redirect_url_unwraps_bing_and_rejects_opaque_or_private(self):
         wrapped = (
             "http://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=abc"
@@ -733,14 +751,20 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
             "Life · London",
             "Life：London",
             "Life - Seattle",
-            "本地生活",
+            "民生",
+            "民生 · 上海",
+            "民生：上海",
             "本地生活 · 上海",
-            "本地生活：上海",
         ):
             with self.subTest(label=label):
                 self.assertTrue(native.is_life_category(label))
-        # Lifestyle, Life Sciences, and 本地生活指南 must NOT false-match Life.
-        for non_life in ("Lifestyle", "Life Sciences", "本地生活指南"):
+        for non_life in (
+            "Lifestyle",
+            "Life Sciences",
+            "民生指南",
+            "民生银行",
+            "本地生活指南",
+        ):
             with self.subTest(non_life=non_life):
                 self.assertFalse(native.is_life_category(non_life))
 
@@ -752,7 +776,7 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
             ui_json._news_block(["news", "Life：London", story], {})["kind"], "life"
         )
         self.assertEqual(
-            ui_json._news_block(["news", "本地生活 · 上海", story], {})["kind"], "life"
+            ui_json._news_block(["news", "民生 · 上海", story], {})["kind"], "life"
         )
         self.assertEqual(ui_json._news_block(["news", "AI", story], {})["kind"], "ai")
         self.assertEqual(
@@ -769,7 +793,7 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
         )
         # Document validation accepts 3-element Life news blocks unchanged.
         native.block(["news", "Life · London", story], "news")
-        native.block(["news", "本地生活 · 上海", story], "news")
+        native.block(["news", "民生 · 上海", story], "news")
 
     def test_briefing_job_next_step_and_news_gaps_for_life(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
@@ -811,7 +835,7 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
             example_blocks = step["input"]["section"][1]
             self.assertEqual(example_blocks[-1][1], "Life · London")
 
-            # zh-CN example label uses 本地生活 · <City>.
+            # zh-CN example label uses 民生 · <City>.
             zh_context = {
                 **context,
                 "website_language": "zh-CN",
@@ -820,7 +844,7 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
             zh_step = job_mod.next_step(
                 runtime, identifier, "ses_1", zh_context, checkpoint
             )
-            self.assertEqual(zh_step["input"]["section"][1][-1][1], "本地生活 · 上海")
+            self.assertEqual(zh_step["input"]["section"][1][-1][1], "民生 · 上海")
 
             # fresh_news records filled non-life sections, never blocks on omitted life.
             job = {"date": "2026-10-10", "kind": "gm"}
@@ -938,12 +962,12 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
                 ),
                 ["major"],
             )
-            # Chinese 本地生活 block is also recognized as life, not major.
+            # Chinese 民生 block is also recognized as life, not major.
             zh_life_without_world = [
                 "news",
                 [
                     ["news", "AI", story],
-                    ["news", "本地生活 · 上海", story],
+                    ["news", "民生 · 上海", story],
                     ["news", "UK", story, "GB"],
                 ],
             ]
@@ -1071,7 +1095,7 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
     def test_briefing_guides_mention_life_and_quiet_day_omission(self):
         self.assertIn("Life", briefing_guides.TEXT["en"]["news"])
         self.assertIn("omit Life", briefing_guides.TEXT["en"]["news"])
-        self.assertIn("本地生活", briefing_guides.TEXT["zh-CN"]["news"])
+        self.assertIn("民生", briefing_guides.TEXT["zh-CN"]["news"])
         self.assertIn("省略", briefing_guides.TEXT["zh-CN"]["news"])
 
 

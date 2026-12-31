@@ -308,7 +308,7 @@ class ImageReuseTests(unittest.TestCase):
 
     def test_network_budget_is_shared(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as folder:
-            urls = ["https://example.org/" + str(i) for i in range(40)]
+            urls = ["https://example.org/" + str(i) for i in range(50)]
             ticks = iter(
                 [0]
             )  # The 24s budget starts at 0; every later check is past it.
@@ -323,7 +323,7 @@ class ImageReuseTests(unittest.TestCase):
                 ) as fetch,
             ):
                 result = images.cache_previews(urls, Path(folder))
-            self.assertEqual(len(result), 32)
+            self.assertEqual(len(result), 48)
             fetch.assert_not_called()
 
     def test_responsive_derivatives_stay_in_memory_and_keep_original(self):

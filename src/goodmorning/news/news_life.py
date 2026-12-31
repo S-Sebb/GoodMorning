@@ -1267,11 +1267,23 @@ def _extract_bing_field(item, local_name):
     return ""
 
 
+_BING_THUMB_HOSTS = frozenset({"www.bing.com", "th.bing.com", "cn.bing.com"})
+
+
 def _extract_item_image(item):
     bing_img = _extract_bing_field(item, "Image")
     if bing_img:
         bing_img = "https:" + bing_img if bing_img.startswith("//") else bing_img
-        if bing_img.startswith("https://") and len(bing_img) <= 2000:
+        if bing_img.startswith("http://"):
+            try:
+                parsed = urllib.parse.urlparse(bing_img)
+                if (
+                    parsed.hostname or ""
+                ).lower() in _BING_THUMB_HOSTS and parsed.path.startswith("/th"):
+                    bing_img = urllib.parse.urlunparse(parsed._replace(scheme="https"))
+            except ValueError:
+                bing_img = ""
+        if _is_public_url(bing_img, require_https=True):
             return bing_img
     for ns in (
         "{http://search.yahoo.com/mrss/}",
