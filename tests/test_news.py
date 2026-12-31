@@ -181,6 +181,44 @@ class ParsingTests(unittest.TestCase):
         )
         self.assertEqual(dated[0]["image"], "https://img.example.com/large.jpg")
 
+    def test_feed_image_accepts_guardian_media_content_and_prefers_widest(self):
+        items = self.parse(
+            """<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+            <item><title>Guardian</title><link>https://www.theguardian.com/world/a</link>
+              <media:content width="140" url="https://i.guim.co.uk/img/media/abc/2570.jpg?width=140"/>
+              <media:content width="460" url="https://i.guim.co.uk/img/media/abc/2570.jpg?width=460"/>
+              <media:content width="700" url="https://i.guim.co.uk/img/media/abc/2570.jpg?width=700"/>
+            </item>
+            <item><title>Video ignored</title><link>https://example.com/video</link>
+              <media:content width="1280" medium="video" url="https://cdn.example.com/clip.jpg"/>
+              <media:content width="1280" type="audio/mpeg" url="https://cdn.example.com/pod"/>
+              <media:content width="1280" url="https://cdn.example.com/stream.m3u8?token=1"/>
+              <media:content width="1280" url="https://cdn.example.com/movie.mp4"/>
+              <media:thumbnail width="480" url="https://cdn.example.com/poster.jpg"/>
+            </item>
+            <item><title>Small only</title><link>https://example.com/small</link>
+              <media:content width="140" url="https://cdn.example.com/140.jpg"/>
+              <media:content width="320" url="https://cdn.example.com/320.jpg"/>
+            </item>
+            <item><title>Tiny pixel ignored</title><link>https://example.com/tiny</link>
+              <media:content width="1" height="1" url="https://cdn.example.com/1px.png"/>
+              <media:content url="http://insecure.example.com/a.jpg"/>
+              <media:content url="https://cdn.example.com/"""
+            + "a" * 2000
+            + """.jpg"/>
+            </item>
+            </channel></rss>"""
+        )
+        self.assertEqual(
+            [item.get("image") for item in items],
+            [
+                "https://i.guim.co.uk/img/media/abc/2570.jpg?width=700",
+                "https://cdn.example.com/poster.jpg",
+                "https://cdn.example.com/320.jpg",
+                None,
+            ],
+        )
+
     def test_hn_date_is_submission_not_publication(self):
         payload = {
             "hits": [
@@ -513,6 +551,32 @@ class CacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as empty:
             self.assertEqual(feed_images(empty, ["https://example.com/a"]), {})
             self.assertEqual(list(Path(empty).iterdir()), [])
+
+    def test_feed_images_normalizes_canonical_urls_and_keys_by_requested_url(self):
+        self.cache.archive(
+            [
+                {
+                    **article(
+                        url="https://www.TheGuardian.com/world/story?utm_source=rss&id=1"
+                    ),
+                    "image": "https://i.guim.co.uk/story-700.jpg",
+                },
+                {
+                    **article(url="https://example.com/clean"),
+                    "image": "https://cdn.example.com/clean.jpg",
+                },
+            ],
+            "rss:world",
+        )
+        req_guardian = "https://www.theguardian.com/world/story?id=1&utm_medium=share"
+        req_clean = "https://EXAMPLE.COM/clean?fbclid=abc"
+        self.assertEqual(
+            feed_images(self.directory.name, [req_guardian, req_clean]),
+            {
+                req_guardian: "https://i.guim.co.uk/story-700.jpg",
+                req_clean: "https://cdn.example.com/clean.jpg",
+            },
+        )
 
     def test_offline_never_calls_opener(self):
         f = self.fetcher(offline=True)

@@ -3194,3 +3194,222 @@ fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
         );
     }
 }
+
+#[test]
+fn errored_small_src_falls_back_to_ready_full_src_in_news_and_event_cards() {
+    use gm_core::briefing::{
+        BriefingBlock, BriefingSection, CachedImage, DealItem, DealsBlock, EpisodeItem,
+        EpisodesBlock, NewsBlock, NewsStory, SectionLayoutHint,
+    };
+
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let good_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(png_bytes);
+    let good_img = cache.load_scaled(good_bytes, 180.0, 2.0);
+    let _ = good_img.wait();
+    assert!(good_img.is_ready() && good_img.error().is_none());
+
+    let bad_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(b"not-an-image".to_vec());
+    let bad_img = cache.load_scaled(bad_bytes, 180.0, 2.0);
+    let _ = bad_img.wait();
+    assert!(bad_img.error().is_some());
+
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    ed.date = "2026-12-30".to_string();
+    ed.sections = vec![
+        BriefingSection {
+            index: 0,
+            number: 1,
+            id: "sec-news".into(),
+            section_type: "news".into(),
+            title: "News".into(),
+            title_base: "News".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 1,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 0,
+            open_count_label: String::new(),
+            note: String::new(),
+            blocks: vec![BriefingBlock::News(NewsBlock {
+                category: "AI".into(),
+                country_code: None,
+                story_count: 1,
+                stories: vec![NewsStory {
+                    headline: "Fallback thumbnail headline".into(),
+                    summary: "Summary line.".into(),
+                    sources: vec![],
+                    image: Some(CachedImage {
+                        src: "/media/full-news.webp".into(),
+                        small_src: Some("/media/thumb-v1/bad-news.webp".into()),
+                        width: Some(320),
+                        height: Some(180),
+                        small_width: Some(180),
+                        alt: Some("news thumb".into()),
+                    }),
+                }],
+            })],
+        },
+        BriefingSection {
+            index: 1,
+            number: 2,
+            id: "sec-anime".into(),
+            section_type: "anime".into(),
+            title: "Anime".into(),
+            title_base: "Anime".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 2,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 0,
+            open_count_label: String::new(),
+            note: String::new(),
+            blocks: vec![BriefingBlock::Episodes(EpisodesBlock {
+                items: vec![EpisodeItem {
+                    id: "ep1".into(),
+                    title: "Show".into(),
+                    local_title: String::new(),
+                    episode: "1".into(),
+                    episode_title: "Pilot".into(),
+                    episode_local_title: String::new(),
+                    aired: "2026-12-30".into(),
+                    aired_date: "2026-12-30".into(),
+                    aired_time: String::new(),
+                    aired_label: "Today".into(),
+                    cover_url: String::new(),
+                    image: Some(CachedImage {
+                        src: "/media/full-ep.webp".into(),
+                        small_src: Some("/media/thumb-v1/bad-ep.webp".into()),
+                        width: Some(180),
+                        height: Some(240),
+                        small_width: Some(120),
+                        alt: Some("ep cover".into()),
+                    }),
+                }],
+            })],
+        },
+        BriefingSection {
+            index: 2,
+            number: 3,
+            id: "sec-games".into(),
+            section_type: "games".into(),
+            title: "Games".into(),
+            title_base: "Games".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 3,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 0,
+            open_count_label: String::new(),
+            note: String::new(),
+            blocks: vec![BriefingBlock::Deals(DealsBlock {
+                items: vec![DealItem {
+                    id: "deal1".into(),
+                    name: "Indie Quest".into(),
+                    discount_percent: 50,
+                    price: "$9.99".into(),
+                    original_price: "$19.99".into(),
+                    sale_ends: "2026-12-31".into(),
+                    sale_ends_date: "2026-12-31".into(),
+                    sale_ends_time: String::new(),
+                    sale_ends_label: "Tomorrow".into(),
+                    cover_url: String::new(),
+                    image: Some(CachedImage {
+                        src: "/media/full-deal.webp".into(),
+                        small_src: Some("/media/thumb-v1/bad-deal.webp".into()),
+                        width: Some(240),
+                        height: Some(120),
+                        small_width: Some(120),
+                        alt: Some("deal cover".into()),
+                    }),
+                }],
+            })],
+        },
+    ];
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+
+    // With ONLY errored small_src: fallback letter shows for episodes/deals and news has no image.
+    let mut st_err_only =
+        BriefingViewState::from_edition(ed.clone(), Appearance::default(), Locale::En);
+    st_err_only
+        .loaded_media
+        .insert("/media/thumb-v1/bad-news.webp".into(), bad_img.clone());
+    st_err_only
+        .loaded_media
+        .insert("/media/thumb-v1/bad-ep.webp".into(), bad_img.clone());
+    st_err_only
+        .loaded_media
+        .insert("/media/thumb-v1/bad-deal.webp".into(), bad_img.clone());
+    let mut h_err = build_harness(st_err_only, (1180.0, 900.0));
+    h_err.step_frames(3);
+    let err_texts: Vec<String> = h_err
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        err_texts.iter().any(|t| t == "S") && err_texts.iter().any(|t| t == "I"),
+        "errored small_src without full src should render placeholder initials"
+    );
+
+    // With errored small_src AND ready full src: all three cards fall back cleanly to full src.
+    let mut st_fallback = BriefingViewState::from_edition(ed, Appearance::default(), Locale::En);
+    st_fallback
+        .loaded_media
+        .insert("/media/thumb-v1/bad-news.webp".into(), bad_img.clone());
+    st_fallback
+        .loaded_media
+        .insert("/media/full-news.webp".into(), good_img.clone());
+    st_fallback
+        .loaded_media
+        .insert("/media/thumb-v1/bad-ep.webp".into(), bad_img.clone());
+    st_fallback
+        .loaded_media
+        .insert("/media/full-ep.webp".into(), good_img.clone());
+    st_fallback
+        .loaded_media
+        .insert("/media/thumb-v1/bad-deal.webp".into(), bad_img);
+    st_fallback
+        .loaded_media
+        .insert("/media/full-deal.webp".into(), good_img);
+    let mut h_ok = build_harness(st_fallback, (1180.0, 900.0));
+    h_ok.step_frames(3);
+    let ok_texts: Vec<String> = h_ok
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        !ok_texts.iter().any(|t| t == "S") && !ok_texts.iter().any(|t| t == "I"),
+        "ready full src should replace placeholder initials when small_src errored"
+    );
+    // On desktop, news card with image renders copy column beside the thumbnail (narrower than full card).
+    let (headline_err_rect, _) = h_err
+        .presented("news-story-sec-news-0-0-toggle")
+        .expect("news toggle without image");
+    let (headline_ok_rect, _) = h_ok
+        .presented("news-story-sec-news-0-0-toggle")
+        .expect("news toggle with fallback image");
+    assert!(
+        headline_ok_rect[2] < headline_err_rect[2] - 40.0,
+        "news card should reserve space for fallback full-src thumbnail (ok_w={}, err_w={})",
+        headline_ok_rect[2],
+        headline_err_rect[2]
+    );
+}

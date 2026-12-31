@@ -405,44 +405,117 @@ def canonical_url(url):
     )
 
 
+_NON_IMAGE_MEDIA_EXTS = (
+    ".mp4",
+    ".m3u8",
+    ".mp3",
+    ".wav",
+    ".mov",
+    ".webm",
+    ".m4v",
+    ".m4a",
+    ".ogg",
+    ".oga",
+    ".ogv",
+    ".avi",
+    ".mkv",
+    ".flv",
+    ".pdf",
+)
+_IMG_WIDTH_RE = re.compile(r"""\bwidth\s*=\s*["']?(\d+)(?:px)?\b""", re.IGNORECASE)
+_IMG_TINY_RE = re.compile(r"""\b(?:width|height)\s*=\s*["']?[0-2]\b""", re.IGNORECASE)
+
+
+def _parse_dimension(raw):
+    text = (raw or "").strip().lower()
+    if text.endswith("px"):
+        text = text[:-2].strip()
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def _is_tiny_media_element(elem):
+    for attr in ("width", "height"):
+        dim = _parse_dimension(elem.get(attr))
+        if dim is not None and 1 <= dim <= 2:
+            return True
+    return False
+
+
+def _media_content_is_image(elem, url):
+    medium = (elem.get("medium") or "").strip().lower()
+    mime = (elem.get("type") or "").strip().lower()
+    if medium == "image" or mime.startswith("image/"):
+        return True
+    if medium or mime:
+        return False
+    try:
+        path = urllib.parse.urlsplit(url).path.lower()
+    except ValueError:
+        return False
+    return not path.endswith(_NON_IMAGE_MEDIA_EXTS)
+
+
 def feed_image(item, *markup):
     """Publisher image named in the feed itself: a fallback when the article page
     hides its preview metadata or refuses automated requests."""
-    found = []
+    candidates = []
+
+    def add(raw_url, width, priority):
+        image = (raw_url or "").strip()
+        image = "https:" + image if image.startswith("//") else image
+        if not (image.startswith("https://") and len(image) <= 2000):
+            return
+        w = width if (width is not None and width > 0) else None
+        candidates.append((image, w, priority, len(candidates)))
+
     for ns in MEDIA_NS:
-        found += [
-            e.get("url")
-            for e in item.iter(ns + "content")
-            if e.get("medium") == "image" or (e.get("type") or "").startswith("image/")
-        ]
-    found += [
-        e.get("url")
-        for e in item.iter("enclosure")
-        if (e.get("type") or "").startswith("image/")
-    ]
-    found += [
-        e.get("href")
-        for e in item.iter("{http://www.w3.org/2005/Atom}link")
-        if e.get("rel") == "enclosure" and (e.get("type") or "").startswith("image/")
-    ]
+        for e in item.iter(ns + "content"):
+            raw_url = (e.get("url") or "").strip()
+            if (
+                raw_url
+                and not _is_tiny_media_element(e)
+                and _media_content_is_image(e, raw_url)
+            ):
+                add(raw_url, _parse_dimension(e.get("width")), 0)
+    for e in item.iter("enclosure"):
+        if (e.get("type") or "").strip().lower().startswith(
+            "image/"
+        ) and not _is_tiny_media_element(e):
+            add(e.get("url"), _parse_dimension(e.get("width")), 1)
+    for e in item.iter("{http://www.w3.org/2005/Atom}link"):
+        if e.get("rel") == "enclosure" and (
+            e.get("type") or ""
+        ).strip().lower().startswith("image/"):
+            add(e.get("href"), _parse_dimension(e.get("width")), 2)
     for ns in MEDIA_NS:
-        found += [e.get("url") for e in item.iter(ns + "thumbnail")]
+        for e in item.iter(ns + "thumbnail"):
+            if not _is_tiny_media_element(e):
+                add(e.get("url"), _parse_dimension(e.get("width")), 3)
     for text in markup:
         for match in IMG_SRC.finditer(html.unescape(text or "")):
             # Skip tracking pixels and spacers, which some feeds embed in every item.
-            if re.search(
-                r"""\b(?:width|height)\s*=\s*["']?[0-2]\b""", match.group(0)
-            ) or re.search(
+            if _IMG_TINY_RE.search(match.group(0)) or re.search(
                 r"pixel|tracking|spacer|beacon", match.group(1), re.IGNORECASE
             ):
                 continue
-            found.append(match.group(1))
-    for image in found:
-        image = (image or "").strip()
-        image = "https:" + image if image.startswith("//") else image
-        if image.startswith("https://") and len(image) <= 2000:
-            return image
-    return None
+            width_match = _IMG_WIDTH_RE.search(match.group(0))
+            width = int(width_match.group(1)) if width_match else None
+            add(match.group(1), width, 4)
+
+    if not candidates:
+        return None
+    best = min(
+        candidates,
+        key=lambda c: (
+            0 if (c[1] is not None and c[1] >= 400) else (1 if c[1] is None else 2),
+            -(c[1] or 0),
+            c[2],
+            c[3],
+        ),
+    )
+    return best[0]
 
 
 def fetch_rss(url, timeout, fetch=http_get):

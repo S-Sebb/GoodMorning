@@ -87,6 +87,59 @@ pub fn jobs_visually_equal(
         && a_permissions == b_permissions
 }
 
+/// Returns `true` when an incremental live-preview poll (`after >= 0` with `sections: None`)
+/// observed an `image_revision` change while the job is still running, meaning previously
+/// published sections need an immediate full (`after = -1`) preview refresh to pick up newly
+/// cached thumbnails.
+pub fn should_refresh_preview_for_images(
+    after: i32,
+    sections_present: bool,
+    existing_image_revision: Option<&str>,
+    incoming_image_revision: Option<&str>,
+    still_active: bool,
+    finished_ready: bool,
+) -> bool {
+    after >= 0
+        && !sections_present
+        && existing_image_revision != incoming_image_revision
+        && still_active
+        && !finished_ready
+}
+
+/// Load state of one briefing media URL in `BriefingViewState::loaded_media`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaLoadState {
+    Missing,
+    PendingOrReady,
+    Errored,
+}
+
+fn is_local_media_url(url: &str) -> bool {
+    url.starts_with('/') && !url.starts_with("//")
+}
+
+/// Chooses the next single-size briefing media URL to fetch for a `CachedImage`:
+/// prefers `small_src` first, and falls back to `src` only if `small_src` already failed
+/// (`MediaLoadState::Errored`) and `src` is distinct and not yet requested.
+pub fn next_briefing_media_url<'a>(
+    small_src: Option<&'a str>,
+    src: &'a str,
+    state_of: impl Fn(&str) -> MediaLoadState,
+) -> Option<&'a str> {
+    let valid_small = small_src.filter(|s| is_local_media_url(s));
+    let valid_src = is_local_media_url(src).then_some(src);
+    match valid_small {
+        Some(small) => match state_of(small) {
+            MediaLoadState::Missing => Some(small),
+            MediaLoadState::PendingOrReady => None,
+            MediaLoadState::Errored => {
+                valid_src.filter(|s| *s != small && state_of(s) == MediaLoadState::Missing)
+            }
+        },
+        None => valid_src.filter(|s| state_of(s) == MediaLoadState::Missing),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
@@ -94,8 +147,120 @@ mod host;
 
 #[cfg(test)]
 mod tests {
-    use super::jobs_visually_equal;
+    use super::{
+        MediaLoadState, jobs_visually_equal, next_briefing_media_url,
+        should_refresh_preview_for_images,
+    };
     use gm_core::briefing::BriefingJob;
+
+    #[test]
+    fn should_refresh_preview_for_images_triggers_only_on_incremental_revision_change() {
+        assert!(should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        assert!(should_refresh_preview_for_images(
+            0,
+            false,
+            Some("123:456"),
+            Some("124:512"),
+            true,
+            false
+        ));
+        // Unchanged image_revision does not trigger a loop.
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            Some("123:456"),
+            Some("123:456"),
+            true,
+            false
+        ));
+        // Full refresh (`after < 0`) or response that already includes sections must not re-trigger.
+        assert!(!should_refresh_preview_for_images(
+            -1,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        assert!(!should_refresh_preview_for_images(
+            2,
+            true,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        // Finished or inactive jobs do not trigger extra preview fetches.
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            true
+        ));
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn next_briefing_media_url_prefers_small_src_and_falls_back_on_error() {
+        let small = "/media/thumb-v1/a.webp";
+        let full = "/media/a.webp";
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |_| MediaLoadState::Missing),
+            Some(small)
+        );
+        // Never double-fetches full src while small_src is pending or ready.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |u| {
+                if u == small {
+                    MediaLoadState::PendingOrReady
+                } else {
+                    MediaLoadState::Missing
+                }
+            }),
+            None
+        );
+        // Falls back to full src once small_src errors.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |u| {
+                if u == small {
+                    MediaLoadState::Errored
+                } else {
+                    MediaLoadState::Missing
+                }
+            }),
+            Some(full)
+        );
+        // Stops once fallback is already requested or errored.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |_| MediaLoadState::Errored),
+            None
+        );
+        // Rejects remote or protocol-relative URLs.
+        assert_eq!(
+            next_briefing_media_url(
+                Some("https://evil.example/a.webp"),
+                "//evil.example/a.webp",
+                |_| MediaLoadState::Missing
+            ),
+            None
+        );
+    }
 
     #[test]
     fn jobs_visually_equal_ignores_elapsed_but_detects_scene_section_and_recovery() {

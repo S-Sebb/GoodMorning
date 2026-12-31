@@ -364,6 +364,10 @@ def _news_block(block, images):
     country_code = block[3] if len(block) == 4 else None
     stories = []
     for headline, summary, refs in block[2]:
+        image = next(
+            (img for _, url in refs if (img := _cached_image(url, images)) is not None),
+            None,
+        )
         stories.append(
             {
                 "headline": visible_text(headline),
@@ -371,7 +375,7 @@ def _news_block(block, images):
                 "sources": [
                     {"label": visible_text(label), "url": url} for label, url in refs
                 ],
-                "image": _cached_image(refs[0][1], images) if refs else None,
+                "image": image,
             }
         )
     return {
@@ -1211,6 +1215,9 @@ def preview_json(app, identifier, after=-1):
     )
     if not -1 <= after <= len(outcomes):
         raise ValueError("Invalid preview offset")
+    # Capture image_revision before reading the manifest so we never advertise a
+    # newer image_revision than the manifest snapshot serialized into sections.
+    image_rev = app.image_revision(job)
     images = None
     changes = []
     ready_sections = []
@@ -1265,7 +1272,7 @@ def preview_json(app, identifier, after=-1):
         "date": job["date"],
         "kind": job["kind"],
         "revision": app.preview_revision(checkpoint, job),
-        "image_revision": app.image_revision(job),
+        "image_revision": image_rev,
         "resolved": len(outcomes),
         "planned": len(plan),
         "lang": lang,

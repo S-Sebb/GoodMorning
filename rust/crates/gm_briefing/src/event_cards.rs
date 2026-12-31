@@ -1186,7 +1186,13 @@ pub(crate) fn render_episodes_block(
             img.small_src
                 .as_deref()
                 .and_then(|s| state.loaded_media.get(s))
-                .or_else(|| state.loaded_media.get(&img.src))
+                .filter(|i| i.error().is_none() && i.is_ready())
+                .or_else(|| {
+                    state
+                        .loaded_media
+                        .get(&img.src)
+                        .filter(|i| i.error().is_none() && i.is_ready())
+                })
         });
         let cover = if let Some(handle) = loaded_cover {
             el().size(cover_w, cover_h)
@@ -1250,7 +1256,13 @@ pub(crate) fn render_deals_block(
             img.small_src
                 .as_deref()
                 .and_then(|s| state.loaded_media.get(s))
-                .or_else(|| state.loaded_media.get(&img.src))
+                .filter(|i| i.error().is_none() && i.is_ready())
+                .or_else(|| {
+                    state
+                        .loaded_media
+                        .get(&img.src)
+                        .filter(|i| i.error().is_none() && i.is_ready())
+                })
         });
         let artwork = if let Some(handle) = loaded_cover {
             el().size(art_w, art_h)

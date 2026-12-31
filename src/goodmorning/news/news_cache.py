@@ -140,34 +140,58 @@ class NewsCache:
 
 def feed_images(directory, urls):
     """Feed-supplied image URLs for archived articles; read-only, never creates a cache."""
+    from .news import canonical_url
+
     path = os.path.join(directory, "news.sqlite")
     urls = list(dict.fromkeys(urls))
     if not urls or not os.path.isfile(path):
         return {}
+    canon_by_orig = {url: (canonical_url(url) or url) for url in urls}
+    lookup_urls = list(dict.fromkeys([*urls, *canon_by_orig.values()]))
+    by_raw = {}
+    by_canon = {}
+
+    def record(row_url, payload):
+        image = json.loads(payload).get("image")
+        if isinstance(image, str) and image:
+            by_raw[row_url] = image
+            by_canon[canonical_url(row_url) or row_url] = image
+
     db = sqlite3.connect(
         "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro",
         uri=True,
         timeout=5,
     )
     try:
-        rows = []
-        for offset in range(0, len(urls), 200):
-            batch = urls[offset : offset + 200]
-            rows.extend(
-                db.execute(
-                    "SELECT url, payload FROM articles WHERE url IN ("
-                    + ",".join("?" for _ in batch)
-                    + ")",
-                    batch,
-                ).fetchall()
-            )
+        for offset in range(0, len(lookup_urls), 200):
+            batch = lookup_urls[offset : offset + 200]
+            for row_url, payload in db.execute(
+                "SELECT url, payload FROM articles WHERE url IN ("
+                + ",".join("?" for _ in batch)
+                + ")",
+                batch,
+            ).fetchall():
+                record(row_url, payload)
+        missing_canons = {
+            canon
+            for orig, canon in canon_by_orig.items()
+            if orig not in by_raw and canon not in by_canon
+        }
+        if missing_canons:
+            for row_url, payload in db.execute(
+                "SELECT url, payload FROM articles WHERE instr(payload, '\"image\"') > 0"
+            ).fetchall():
+                row_canon = canonical_url(row_url) or row_url
+                if row_canon in missing_canons:
+                    record(row_url, payload)
     finally:
         db.close()
-    return {
-        url: image
-        for url, payload in rows
-        if isinstance(image := json.loads(payload).get("image"), str)
-    }
+    result = {}
+    for orig in urls:
+        image = by_raw.get(orig) or by_canon.get(canon_by_orig[orig])
+        if image is not None:
+            result[orig] = image
+    return result
 
 
 class Fetcher:
