@@ -239,6 +239,12 @@ class ParsingTests(unittest.TestCase):
             <item><title>Inline img query param width=1 not mistaken for pixel</title><link>https://example.com/q2</link>
               <description>&lt;img src="https://cdn.example.com/photo.jpg?width=1&amp;height=1" /&gt;</description>
             </item>
+            <item><title>Inline img attribute entities decoded once</title><link>https://example.com/q3</link>
+              <description><![CDATA[<img src="https://cdn.example.com/x.jpg?token=abc&amp;amp;size=large" />]]></description>
+            </item>
+            <item><title>Double-escaped inline img still extracted</title><link>https://example.com/q4</link>
+              <description>&amp;lt;img src="https://cdn.example.com/double.jpg" width="640" /&amp;gt;</description>
+            </item>
             </channel></rss>""")
         self.assertEqual(
             [item.get("image") for item in items],
@@ -247,6 +253,8 @@ class ParsingTests(unittest.TestCase):
                 "https://cdn.example.com/good-atom.jpg",
                 "https://cdn.example.com/big.jpg?width=140",
                 "https://cdn.example.com/photo.jpg?width=1&height=1",
+                "https://cdn.example.com/x.jpg?token=abc&amp;size=large",
+                "https://cdn.example.com/double.jpg",
             ],
         )
 

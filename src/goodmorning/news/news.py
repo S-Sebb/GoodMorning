@@ -473,8 +473,12 @@ def _extract_img_tags(markup_text):
             if src:
                 self.images.append((src, values.get("width"), values.get("height")))
 
+    raw = markup_text or ""
     parser = _ImgTagParser()
-    parser.feed(html.unescape(markup_text or ""))
+    parser.feed(raw)
+    if not parser.images and "&lt;" in raw.lower():
+        parser = _ImgTagParser()
+        parser.feed(html.unescape(raw))
     return parser.images
 
 
