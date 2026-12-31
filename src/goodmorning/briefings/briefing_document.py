@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from goodmorning.briefings.briefing_images import MAX_PREVIEW_URLS
 from goodmorning.stocks import INDICES
 from goodmorning.weather import (
     ALERT_TEXT,
@@ -47,7 +48,7 @@ WEATHER = {
 AGENDA_LABELS = ["Date", "Time", "Event", "Place", "Preparation"]
 DATED_TITLE_RE = re.compile(r"^(.*)\s+—\s+(\d{4}-\d{2}-\d{2})$")
 _LIFE_CATEGORY_RE = re.compile(
-    r"^(?:life|本地生活)(?:\s*(?:[·•—–:：\-|/]|$))",
+    r"^(?:life|民生|本地生活)(?:\s*(?:[·•—–:：\-|/]|$))",
     re.IGNORECASE,
 )
 
@@ -1563,7 +1564,7 @@ def news_urls(data):
             for _, url in row[2]
             if url.startswith("https://")
         )
-    )[:32]
+    )[:MAX_PREVIEW_URLS]
 
 
 def cover_urls(data):

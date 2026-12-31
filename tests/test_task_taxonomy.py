@@ -1979,7 +1979,7 @@ class TaxonomyTests(unittest.TestCase):
                     ],
                     [
                         "news",
-                        "本地生活 · London" if language == "zh-CN" else "Life · London",
+                        "民生 · London" if language == "zh-CN" else "Life · London",
                         [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                     ],
                 ],

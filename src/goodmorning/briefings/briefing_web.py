@@ -12,7 +12,7 @@ from goodmorning.paths import WEB_ASSETS
 from goodmorning.runtime_files import cache_path
 
 from . import briefing_document as native
-from .briefing_images import cache_previews, cached_previews
+from .briefing_images import MAX_PREVIEW_URLS, cache_previews, cached_previews
 
 ASSETS = WEB_ASSETS
 KINDS = {"gm": "Morning", "gn": "Evening"}
@@ -108,7 +108,7 @@ def build(runtime, date, fetch_images=False, include_assets=False, kind=None):
         dict.fromkeys(
             url for document in documents.values() for url in native.news_urls(document)
         )
-    )[:32]
+    )[:MAX_PREVIEW_URLS]
     covers = [
         url for document in documents.values() for url in native.cover_urls(document)
     ]

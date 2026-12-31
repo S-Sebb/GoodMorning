@@ -24,6 +24,7 @@ from goodmorning.runtime_files import atomic_text, runtime_lock
 # Some publishers (NPR, CBC) stall every non-browser request for pages and images
 # alike; the owner chose a browser User-Agent. Still no cookies and public HTTPS only.
 PREVIEW_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+MAX_PREVIEW_URLS = 48
 HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 IMAGE_ACCEPT = "image/avif,image/webp,image/*,*/*;q=0.8"
 ACCEPT_LANGUAGE = "en-US,en;q=0.9"
@@ -461,7 +462,7 @@ def cache_previews(urls, directory, shared_directory=None, hints=None, direct=Fa
 
 
 def collect_previews(urls, directory, shared_directory, hints=None, direct=False):
-    """At most 32 articles, four workers, 18s/item within a shared 24s network budget."""
+    """At most 48 articles, four workers, 18s/item within a shared 24s network budget."""
     from PIL import Image, ImageOps
 
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -475,7 +476,7 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
         raise ValueError(
             "Invalid preview manifest; preserve it before repairing the cache"
         )
-    urls = list(dict.fromkeys(urls))[:32]
+    urls = list(dict.fromkeys(urls))[:MAX_PREVIEW_URLS]
     budget = time.monotonic() + 24
     reusable = {}
     if shared_directory:

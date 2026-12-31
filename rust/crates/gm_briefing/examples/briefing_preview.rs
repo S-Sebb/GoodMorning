@@ -7,6 +7,8 @@
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_briefing \
 //!     --features tooling --example briefing_preview -- ./previews/briefing [--news-only]
+//!   Or pass --edition-json edition.json --media-dir images --out news.png --size 1280x1250
+//!     --style soft --locale en --scheme warm --scroll-section news
 
 use std::path::{Path, PathBuf};
 
@@ -415,14 +417,156 @@ fn build_cute_phone_starry_en() -> EditionResponse {
     ed
 }
 
+enum Scroll {
+    Offset(f32),
+    Section(usize),
+}
+
+fn media_sources<'a>(
+    value: &'a serde_json::Value,
+    sources: &mut std::collections::BTreeSet<&'a str>,
+) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, child) in fields {
+                if matches!(key.as_str(), "src" | "small_src")
+                    && let Some(src) = child.as_str()
+                {
+                    sources.insert(src);
+                } else {
+                    media_sources(child, sources);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                media_sources(child, sources);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn load_media(state: &mut BriefingViewState, json: &serde_json::Value, directory: &Path) {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let mut sources = std::collections::BTreeSet::new();
+    media_sources(json, &mut sources);
+    for src in sources {
+        let path = Path::new(src.split(['?', '#']).next().unwrap());
+        if !matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("webp" | "png" | "jpg" | "jpeg")
+        ) {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !state.loaded_media.contains_key(name) {
+            let file = directory.join(name);
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    eprintln!("{}: {err}", file.display());
+                    continue;
+                }
+            };
+            let image = cache.load_scaled(bytes, 320.0, 2.0);
+            let _ = image.wait();
+            if let Some(err) = image.error() {
+                eprintln!("{}: {err:?}", file.display());
+                continue;
+            }
+            state.loaded_media.insert(name.into(), image);
+        }
+        state
+            .loaded_media
+            .insert(src.into(), state.loaded_media[name].clone());
+    }
+}
+
+fn render_edition() {
+    let mut args = std::env::args().skip(1);
+    let mut input = None;
+    let mut media = None;
+    let mut output = None;
+    let mut size = (1280.0, 1100.0);
+    let mut style = StyleKind::Soft;
+    let mut scheme = DayScheme::Warm;
+    let mut locale = Locale::En;
+    let mut section = String::from("0");
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .unwrap_or_else(|| panic!("missing value for {flag}"));
+        match flag.as_str() {
+            "--edition-json" => input = Some(value),
+            "--media-dir" => media = Some(PathBuf::from(value)),
+            "--out" => output = Some(PathBuf::from(value)),
+            "--scroll-section" => section = value,
+            "--size" => {
+                let (w, h) = value.split_once('x').expect("--size WIDTHxHEIGHT");
+                let (w, h) = (w.parse::<u16>().unwrap(), h.parse::<u16>().unwrap());
+                assert!(w > 0 && h > 0, "dimensions must be positive");
+                size = (w.into(), h.into());
+            }
+            "--style" => {
+                style = match value.as_str() {
+                    "soft" => StyleKind::Soft,
+                    "pixel" => StyleKind::Pixel,
+                    _ => panic!("--style soft|pixel"),
+                }
+            }
+            "--scheme" => {
+                scheme = match value.as_str() {
+                    "warm" => DayScheme::Warm,
+                    "morning-sky" => DayScheme::MorningSky,
+                    "picnic" => DayScheme::Picnic,
+                    _ => panic!("--scheme warm|morning-sky|picnic"),
+                }
+            }
+            "--locale" => {
+                locale = match value.as_str() {
+                    "en" => Locale::En,
+                    "zh" => Locale::ZhCn,
+                    _ => panic!("--locale en|zh"),
+                }
+            }
+            _ => panic!("unknown argument {flag}"),
+        }
+    }
+    let path = output.expect("--out required");
+    let data = std::fs::read(input.unwrap()).expect("read edition");
+    let edition: EditionResponse = serde_json::from_slice(&data).expect("parse edition");
+    let scroll = if section == "0" {
+        Scroll::Offset(0.0)
+    } else {
+        let target = edition
+            .sections
+            .iter()
+            .find(|s| s.id == section)
+            .or_else(|| edition.sections.iter().find(|s| s.section_type == section))
+            .unwrap_or_else(|| panic!("unknown section {section}"));
+        Scroll::Section(target.index)
+    };
+    let appearance = Appearance::new(style, scheme, NightScheme::Starry);
+    let mut state = BriefingViewState::from_edition(edition, appearance, locale);
+    if let Some(directory) = media {
+        load_media(
+            &mut state,
+            &serde_json::from_slice(&data).unwrap(),
+            &directory,
+        );
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).expect("create output directory");
+    render_preview(&path, state, size, 1.0, false, scroll, None);
+}
+
 fn render_preview(
-    out_dir: &Path,
-    filename: &str,
+    out_path: &Path,
     mut briefing: BriefingViewState,
     size: (f32, f32),
     scale: f32,
     dark: bool,
-    scroll_y: f32,
+    scroll: Scroll,
     hover_key: Option<&str>,
 ) {
     briefing.reduced_motion_override = Some(true);
@@ -453,13 +597,16 @@ fn render_preview(
         reg.desk_anim.seek_frame(12);
     }
     harness.settle(20);
-    if harness.presented("news-preview").is_some() {
-        let (rect, _) = harness.presented("briefing-section-0").unwrap();
-        harness
-            .runtime_mut()
-            .wheel(size.0 * 0.5, size.1 * 0.5, 12.0 - rect[1]);
-        harness.settle(20);
-    } else if scroll_y > 0.0 {
+    let scroll_y = match scroll {
+        Scroll::Offset(y) => y,
+        Scroll::Section(index) => {
+            let (rect, _) = harness
+                .presented(&format!("briefing-section-{index}"))
+                .expect("section rendered");
+            rect[1] - 12.0
+        }
+    };
+    if scroll_y > 0.0 {
         harness
             .runtime_mut()
             .wheel(size.0 * 0.5, size.1 * 0.5, -scroll_y);
@@ -471,9 +618,8 @@ fn render_preview(
     }
     harness.assert_a11y_no_horizontal_overflow();
 
-    let out_path = out_dir.join(filename);
     let (w, h, bytes) = harness
-        .save_png(&out_path)
+        .save_png(out_path)
         .expect("save HiDPI briefing preview PNG");
     println!(
         "Rendered {} ({w}x{h} px, {:.1} KiB)",
@@ -483,6 +629,9 @@ fn render_preview(
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--edition-json") {
+        return render_edition();
+    }
     let out_dir = std::env::args()
         .skip(1)
         .find(|arg| !arg.starts_with("--"))
@@ -500,8 +649,7 @@ fn main() {
 
     // 1. Soft Warm Day, EN (1280×1050 @2x)
     render_preview(
-        &out_dir,
-        "briefing-cute-soft-warm-en.png",
+        &out_dir.join("briefing-cute-soft-warm-en.png"),
         BriefingViewState::from_edition(
             morning_en.clone(),
             Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
@@ -510,14 +658,13 @@ fn main() {
         (1280.0, 1050.0),
         2.0,
         false,
-        0.0,
+        Scroll::Offset(0.0),
         None,
     );
 
     // 2. Soft Morning Sky Day, EN (1280×1050 @2x)
     render_preview(
-        &out_dir,
-        "briefing-cute-soft-morning-en.png",
+        &out_dir.join("briefing-cute-soft-morning-en.png"),
         BriefingViewState::from_edition(
             morning_en.clone(),
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
@@ -526,14 +673,13 @@ fn main() {
         (1280.0, 1050.0),
         2.0,
         false,
-        0.0,
+        Scroll::Offset(0.0),
         None,
     );
 
     // 3. Pixel Picnic Day, zh-CN (1280×1050 @2x)
     render_preview(
-        &out_dir,
-        "briefing-cute-pixel-picnic-zh.png",
+        &out_dir.join("briefing-cute-pixel-picnic-zh.png"),
         BriefingViewState::from_edition(
             pixel_zh.clone(),
             Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
@@ -542,14 +688,13 @@ fn main() {
         (1280.0, 1050.0),
         2.0,
         false,
-        0.0,
+        Scroll::Offset(0.0),
         None,
     );
 
     // 4. Soft Starry Night Phone, EN (390×844 @2x)
     render_preview(
-        &out_dir,
-        "briefing-cute-phone-starry-en.png",
+        &out_dir.join("briefing-cute-phone-starry-en.png"),
         BriefingViewState::from_edition(
             build_cute_phone_starry_en(),
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
@@ -558,14 +703,13 @@ fn main() {
         (390.0, 844.0),
         2.0,
         true,
-        0.0,
+        Scroll::Offset(0.0),
         None,
     );
 
     // 5. Wave 2A: Soft Day paired Bento (Tasks + Schedule) + SectionScrollRail hover (1280×720 @1.25x = 1600×900)
     render_preview(
-        &out_dir,
-        "briefing-wave2a-bento-soft-day.png",
+        &out_dir.join("briefing-wave2a-bento-soft-day.png"),
         BriefingViewState::from_edition(
             morning_en.clone(),
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
@@ -574,7 +718,7 @@ fn main() {
         (1280.0, 720.0),
         1.25,
         false,
-        920.0,
+        Scroll::Offset(920.0),
         Some("briefing-section-rail-seg-3"),
     );
 
@@ -585,8 +729,7 @@ fn main() {
         doc.kind = EditionKind::Gn;
     }
     render_preview(
-        &out_dir,
-        "briefing-wave2a-stocks-soft-night-zh.png",
+        &out_dir.join("briefing-wave2a-stocks-soft-night-zh.png"),
         BriefingViewState::from_edition(
             night_zh,
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
@@ -595,14 +738,13 @@ fn main() {
         (1280.0, 720.0),
         1.25,
         true,
-        1720.0,
+        Scroll::Offset(1720.0),
         None,
     );
 
     // 7. Wave 2A: Pixel Day Bento + Stocks (1280×720 @1.25x = 1600×900)
     render_preview(
-        &out_dir,
-        "briefing-wave2a-bento-pixel-day.png",
+        &out_dir.join("briefing-wave2a-bento-pixel-day.png"),
         BriefingViewState::from_edition(
             morning_en,
             Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
@@ -611,7 +753,7 @@ fn main() {
         (1280.0, 720.0),
         1.25,
         false,
-        920.0,
+        Scroll::Offset(920.0),
         None,
     );
 }
@@ -774,6 +916,14 @@ fn render_news_previews(out: &Path) {
                 state.loaded_media.insert(id.to_string(), landscape(id));
             }
         }
-        render_preview(out, file, state, size, 1.0, false, 0.0, None);
+        render_preview(
+            &out.join(file),
+            state,
+            size,
+            1.0,
+            false,
+            Scroll::Section(0),
+            None,
+        );
     }
 }
