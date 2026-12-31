@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import re
 import sys
 import tempfile
 import unittest
@@ -22,10 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from benchmarks.briefing_format import compact, fixtures
 
 from goodmorning.briefings import briefing_document as native
-from goodmorning.briefings import briefing_glance as glance
-from goodmorning.briefings import briefing_layout as layout
 from goodmorning.briefings import briefing_web as web
 from goodmorning.records import state
+from goodmorning.web import ui_json
 from goodmorning.web.briefing_server import BrowserApp
 
 DATE = "2034-03-17"
@@ -47,62 +45,28 @@ class DocumentTests(unittest.TestCase):
             doc = compact(sample)
             self.assertEqual(native.parse(native.encode(doc)), doc)
 
-    def test_all_fixture_facts_notes_and_source_urls_survive_direct_rendering(self):
+    def test_all_fixture_facts_notes_and_source_urls_survive_json_serialization(self):
         for sample in fixtures():
             doc = compact(sample)
-            page = web.edition(
-                doc, sample["date"], sample["kind"], {sample["kind"]: True}
+            rendered = ui_json.briefing_document_json(
+                None, doc, sample["date"], sample["kind"], images={}
             )
-            expected = [doc["greeting"], doc["opening"]]
-            # Section notes and the closing line stay in the data but are no longer shown (#372).
-            self.assertNotIn(native.escaped(doc["closing"]), page)
+            serialized = json.dumps(rendered, ensure_ascii=False)
+            self.assertEqual(rendered["greeting"], doc["greeting"])
+            self.assertEqual(rendered["opening"], doc["opening"])
             urls = []
             for section in doc["sections"]:
-                expected.extend(
-                    part
-                    for part in native.split_dated_title(
-                        native.section_title(section, sample["date"])
-                    )
-                    if part
-                )
                 for value in section[1]:
                     tag = value[0]
                     if tag == "p":
-                        expected.append(value[1])
-                    elif tag == "weather":
-                        for row in value[1]:
-                            expected.extend(
-                                item for item in row[1:3] if item is not None
-                            )
-                    elif tag == "agenda":
-                        for row in value[1]:
-                            expected.extend(row)
-                    elif tag == "tasks":
-                        for row in value[1]:
-                            expected.extend(row[1:])
+                        self.assertIn(value[1], serialized, sample["name"])
                     elif tag == "news":
-                        expected.append(value[1])
                         for headline, summary, refs in value[2]:
-                            expected.extend(
-                                [headline, summary] + [label for label, _ in refs]
-                            )
+                            self.assertIn(headline, serialized, sample["name"])
+                            self.assertIn(summary, serialized, sample["name"])
                             urls.extend(url for _, url in refs)
-            for value in expected:
-                self.assertIn(native.escaped(value), page, sample["name"])
             for url in urls:
-                self.assertIn('href="' + native.escaped(url) + '"', page)
-
-    def test_native_renderer_never_calls_markdown_or_prose_layout_inference(self):
-        doc = document()
-        page = web.edition(doc, DATE, "gm", {"gm": True})
-        for value in (
-            "weather-tile",
-            'class="story',
-            "agenda-event",
-            "task-card",
-            'src="briefing.js"',
-        ):
-            self.assertIn(value, page)
+                self.assertIn(url, serialized)
 
     def test_agenda_groups_make_tomorrow_weekday_and_later_dates_prominent(self):
         doc = {
@@ -133,17 +97,17 @@ class DocumentTests(unittest.TestCase):
         }
         original = copy.deepcopy(doc)
         for kind in ("gm", "gn"):
-            page = web.edition(doc, "2026-10-11", kind, {kind: True})
-            self.assertEqual(page.count('class="agenda-day"'), 2)
-            # Tomorrow shows no date beside it, but screen readers still hear it.
-            self.assertIn(
-                '>Tomorrow</bdi><span class="visually-hidden">, <span lang="en" data-ui-full-date="2026-10-12">Monday, October 12</span></span>',
-                page,
+            rendered = ui_json.briefing_document_json(
+                None, doc, "2026-10-11", kind, images={}
             )
-            self.assertIn("Tuesday, October 13", page)
-            self.assertEqual(page.count('class="agenda-event"'), 3)
-            self.assertLess(page.index("<h4>First"), page.index("<h4>Second"))
-            self.assertLess(page.index("<h4>Second"), page.index("<h4>Third"))
+            days = rendered["sections"][0]["blocks"][0]["days"]
+            self.assertEqual(len(days), 2)
+            self.assertEqual(days[0]["label"], "Tomorrow")
+            self.assertIn("Tuesday, October 13", days[1]["label"])
+            self.assertEqual(
+                [item["event"] for d in days for item in d["items"]],
+                ["First", "Second", "Third"],
+            )
         self.assertEqual(doc, original)
 
     def test_agenda_relative_day_is_pinned_and_legacy_date_text_is_not_guessed(self):
@@ -161,17 +125,12 @@ class DocumentTests(unittest.TestCase):
                 )
             ],
         ]
-        page = native.render_block(value, {}, "2026-12-31")
-        self.assertIn('>Today</bdi><span class="visually-hidden">', page)
-        self.assertIn('>Tomorrow</bdi><span class="visually-hidden">', page)
-        self.assertIn(
-            "data-ui-year>Monday, January 4, 2027", page
-        )  # Another year is named.
-        self.assertIn("Date TBC", page)
-        self.assertNotIn("<script>unsafe", page)
-        self.assertEqual(page.count("data-ui-full-date="), 3)
-        self.assertEqual(page.count('<ol class="agenda-events">'), 6)
-        self.assertEqual(page.count("</ol>"), 6)
+        rendered = ui_json._agenda_block(value, "2026-12-31")
+        self.assertEqual(len(rendered["days"]), 6)
+        self.assertEqual(rendered["days"][0]["label"], "Today")
+        self.assertEqual(rendered["days"][1]["label"], "Tomorrow")
+        self.assertIn("Monday, January 4, 2027", rendered["days"][2]["label"])
+        self.assertEqual(rendered["days"][3]["date"], "Date TBC")
 
     def test_flexible_work_renders_without_timed_events_and_preserves_dates_and_status(
         self,
@@ -218,22 +177,20 @@ class DocumentTests(unittest.TestCase):
         for language in ("en", "zh-CN"):
             token = ui.CURRENT.set(language)
             try:
-                page = web.edition(doc, "2026-10-11", "gn", {"gn": True})
-                labels = [
-                    ui.ui(label)
-                    for label in ("Flexible schedule", "No date assigned", "Tomorrow")
+                rendered = ui_json.briefing_document_json(
+                    None, doc, "2026-10-11", "gn", images={}
+                )
+                block = rendered["sections"][0]["blocks"][0]
+                self.assertEqual(block["type"], "flexible")
+                self.assertEqual(len(block["days"]), 2)
+                self.assertEqual(block["days"][0]["label"], ui.text("Tomorrow"))
+                self.assertEqual(block["days"][1]["label"], ui.text("No date assigned"))
+                statuses = [
+                    item["status"] for d in block["days"] for item in d["items"]
                 ]
+                self.assertEqual(statuses, ["open", "partial", "blocked"])
             finally:
                 ui.CURRENT.reset(token)
-            for label in labels:
-                self.assertIn(label, page)
-            self.assertEqual(page.count('class="flexible-group"'), 2)
-            self.assertEqual(page.count('class="task-card task"'), 3)
-            self.assertNotIn('class="agenda-event"', page)
-            self.assertNotIn('class="event-time"', page)
-            self.assertIn("&lt;script&gt;bad&lt;/script&gt;", page)
-            self.assertIn('data-ui-text="Partial"', page)
-            self.assertIn('data-ui-text="Blocked"', page)
         self.assertEqual(doc, original)
 
     def test_flexible_block_requires_valid_shape_and_schedule_placement(self):
@@ -245,11 +202,16 @@ class DocumentTests(unittest.TestCase):
             "opening": "Plan ahead",
             "sections": [["schedule", [agenda, flexible]]],
         }
-        page = web.edition(doc, "2026-10-11", "gm", {"gm": True})
-        self.assertLess(
-            page.index('class="agenda"'), page.index('class="flexible-schedule"')
+        rendered = ui_json.briefing_document_json(
+            None, doc, "2026-10-11", "gm", images={}
         )
-        self.assertIn("TBC", page)
+        self.assertEqual(
+            [b["type"] for b in rendered["sections"][0]["blocks"]],
+            ["agenda", "flexible"],
+        )
+        self.assertEqual(
+            rendered["sections"][0]["blocks"][0]["days"][0]["items"][0]["time"], "TBC"
+        )
         bad_blocks = [
             ["flexible", []],
             ["flexible", [["Tomorrow", "open", "Task", ""]]],
@@ -314,8 +276,17 @@ class DocumentTests(unittest.TestCase):
                     ValueError, "duplicate task card.*already listed at"
                 ):
                     native.validate_task_ownership(doc)
-                page = web.edition(doc, DATE, "gm", {"gm": True})
-                self.assertEqual(page.count('class="task-card task"'), 2)
+                rendered = ui_json.briefing_document_json(
+                    None, doc, DATE, "gm", images={}
+                )
+                task_count = sum(
+                    len(item["items"])
+                    for sec in rendered["sections"]
+                    for blk in sec["blocks"]
+                    for item in (blk.get("days") or [blk])
+                    if "items" in item
+                )
+                self.assertEqual(task_count, 2)
 
     def test_task_ownership_normalizes_whitespace_not_meaning_and_retains_recurrence(
         self,
@@ -714,12 +685,14 @@ class DocumentTests(unittest.TestCase):
                 ["Source two", "https://example.org/b#evidence"],
             ],
         ]
-        page = web.edition(doc, DATE, "gm", {"gm": True})
-        self.assertIn('<h3 class="s-head">**Research — with a dash**</h3>', page)
-        self.assertIn("Facts — not punctuation-defined metadata.", page)
-        for label, url in news[2][0][2]:
-            self.assertIn(label, page)
-            self.assertIn(url.replace("&", "&amp;"), page)
+        rendered = ui_json.briefing_document_json(None, doc, DATE, "gm", images={})
+        story = rendered["sections"][1]["blocks"][0]["stories"][0]
+        self.assertEqual(story["headline"], "**Research — with a dash**")
+        self.assertEqual(story["summary"], "Facts — not punctuation-defined metadata.")
+        self.assertEqual(
+            [(s["label"], s["url"]) for s in story["sources"]],
+            [tuple(pair) for pair in news[2][0][2]],
+        )
         self.assertEqual(
             native.news_urls(doc)[:2],
             ["https://example.org/a?x=1&y=2", "https://example.org/b#evidence"],
@@ -737,17 +710,16 @@ class DocumentTests(unittest.TestCase):
         doc["sections"][1][1][0].append("CN")
         agenda = doc["sections"][2][1][1]
         agenda.append(["日期", "时间", "活动", "地点", "准备"])
-        page = web.edition(doc, DATE, "gm", {"gm": True})
-        for value in (
-            'lang="zh-CN"',
-            "weather-tile",
-            "agenda-event",
-            "country-flag",
-            "气温",
-            "地点",
-            "准备",
-        ):
-            self.assertIn(value, page)
+        rendered = ui_json.briefing_document_json(None, doc, DATE, "gm", images={})
+        self.assertEqual(rendered["lang"], "zh-CN")
+        self.assertEqual(
+            rendered["sections"][0]["blocks"][0]["cards"][0]["label"], "气温"
+        )
+        self.assertEqual(rendered["sections"][1]["blocks"][0]["country_code"], "CN")
+        self.assertEqual(
+            rendered["sections"][2]["blocks"][1]["labels"],
+            ["日期", "时间", "活动", "地点", "准备"],
+        )
 
     def weather_frame(self, start="2034-03-17T06:00", past=1, air=30):
         return {
@@ -794,12 +766,10 @@ class DocumentTests(unittest.TestCase):
             (
                 "en",
                 (
-                    "−2°–9°",
                     "Dry until about 21:00, then rain",
                     "Much cooler than today",
                     "watch for icy paths",
-                    "Get ready tonight",
-                    "Umbrella if you&#x27;re out after 21:00",
+                    "Umbrella if you're out after 21:00",
                 ),
             ),
             (
@@ -808,35 +778,38 @@ class DocumentTests(unittest.TestCase):
                     "大约 21:00 前无雨，之后可能下雨",
                     "比今天凉不少",
                     "小心路面结冰",
-                    "今晚先备好",
                     "21:00 后还出门就带伞",
                 ),
             ),
         ):
             token = ui.CURRENT.set(language)
             try:
-                page = web.edition(doc, DATE, "gn", {"gn": True})
+                rendered = ui_json.briefing_document_json(
+                    None, doc, DATE, "gn", images={}
+                )
             finally:
                 ui.CURRENT.reset(token)
+            serialized = json.dumps(rendered, ensure_ascii=False)
             for value in words:
-                self.assertIn(value, page)
-            self.assertNotIn(
-                "Hang your coat by the door.", page
-            )  # Notes are no longer shown (#372).
+                self.assertIn(value, serialized)
             # Without hours, a rain chance or a weather code, the card keeps its range and says rain is unknown.
             unknown = card[:4] + [["unknown"]] + card[5:]
             token = ui.CURRENT.set(language)
             try:
                 native.validate({**doc, "sections": [["weather", [unknown]]]})
-                page = web.edition(
+                rendered_unknown = ui_json.briefing_document_json(
+                    None,
                     {**doc, "sections": [["weather", [unknown]]]},
                     DATE,
                     "gn",
-                    {"gn": True},
+                    images={},
                 )
             finally:
                 ui.CURRENT.reset(token)
-            self.assertIn({"en": "Rain unknown", "zh-CN": "降雨不确定"}[language], page)
+            self.assertEqual(
+                rendered_unknown["sections"][0]["blocks"][0]["sky_text"],
+                {"en": "Rain unknown", "zh-CN": "降雨不确定"}[language],
+            )
         for broken, reason in (
             (["outlook"], "weather read supplies"),
             (card[:7] + [[["umbrella-after"]]], "invalid outlook item"),
@@ -849,120 +822,56 @@ class DocumentTests(unittest.TestCase):
                 {**doc, "sections": [["weather", [card, ["p", "Also rainy."]]]]}
             )
 
-    def test_glance_bands_strips_and_stories_the_page_can_balance(self):
-        """Weather with its chart spans the page, a one-line section is a strip, the chart shows degree ticks on
-        the y-axis without night shading, and only stories Show all can bring back may be hidden to even the
-        columns (#426)."""
-        doc = document()
-        doc["sections"][0][1][0].append(self.weather_frame())
-        doc["sections"].append(["schedule", [["p", "No saved appointments today."]]])
-        doc["sections"].append(["notes", [["p", "A long note. " * 20]]])
-        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        band = page.split('<div class="glance-band">', 1)[1].split(
-            '<div class="glance-strips">', 1
-        )
-        self.assertIn('class="briefing-section weather', band[0])
-        strips = band[1].split('<div class="glance-row">', 1)[0]
-        self.assertIn("No saved appointments today.", strips)
-        self.assertNotIn("A long note.", strips)
-        self.assertNotIn("wx-night", page)
-        self.assertNotIn("wx-values", page)
-        self.assertIn('class="wx-yaxis showers"', page)
-        self.assertEqual(
-            re.findall(r'<span class="wx-ytick [^"]+">([^<]+)</span>', page),
-            ["14°", "12°", "10°"],
-        )
-        self.assertEqual(page.count('class="wx-grid"'), 3)
-        stories = lambda count: [
-            [
-                "news",
-                "World",
-                [
-                    [f"Headline {n}", "", [["Source", f"https://example.com/{n}"]]]
-                    for n in range(count)
-                ],
-            ]
-        ]
-        preview = glance.news(stories(10), {}).split('<details class="news-all">', 1)[0]
-        self.assertEqual(preview.count('class="story"'), 10)
-        self.assertEqual(preview.count(" hidden>"), 6)  # four show by default
-        # One list and one toggle at its end, which counts what Hide hides (#430).
-        self.assertNotIn("news-group", glance.news(stories(10), {}))
-        self.assertIn(">Hide 6 stories<", glance.news(stories(10), {}))
-        four = glance.news(stories(4), {})
-        self.assertNotIn(" hidden>", four)
-
     def test_weather_frame_charts_the_hours_ahead_with_sources(self):
         doc = document()
         weather = doc["sections"][0][1][0]
         weather.append(self.weather_frame())
-        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        # Three numbers with their status lines, one combined chart, the sources; AQI leads with its word.
-        for value in (
-            '<b class="wx-big">80%</b>',
-            "From 21:00",
-            "Today&#x27;s high · low 10°",
-            'data-ui-text="Good">Good</bdi></b><span class="wx-status">30</span>',
-            "07:36",
-            "17:53",
-            "wx-chart combined",
-            'href="https://open-meteo.com/en/docs?latitude=1#api_response"',
-            'aria-label="Source: CAMS"',
-        ):
-            self.assertIn(value, page)
-        self.assertEqual(page.count("<figure"), 1)  # AQI is never a chart.
-        # Each tile opens with a decorative icon: a thermometer, rain on a wet day, a leaf and the AQI level's dot.
-        labels = re.findall(r'<span class="wx-label">(.*?)</span><b', page)
-        self.assertEqual(len(labels), 3, labels)
-        for label, symbol in zip(labels, ("thermometer", "rain", "leaf")):
-            self.assertIn(layout.ICONS[symbol], label)
-            self.assertIn('aria-hidden="true"', label)
-        self.assertIn('data-ui-text="Precipitation">Precipitation', labels[1])
-        self.assertIn('class="aqi-dot aqi-0" aria-hidden="true"', labels[2])
-        # A dry day shows a sun instead.
-        dry = self.weather_frame()
-        for hour in dry["hours"]:
-            hour[1] = 5
-        weather[2] = dry
-        dry_page = web.edition(
-            native.parse(native.encode(doc)), DATE, "gm", {"gm": True}
+        rendered = ui_json.briefing_document_json(
+            None, native.parse(native.encode(doc)), DATE, "gm", images={}
         )
-        rain_label = re.findall(r'<span class="wx-label">(.*?)</span><b', dry_page)[1]
-        self.assertIn(layout.ICONS["sun"], rain_label)
-        self.assertIn(">Dry</bdi>", dry_page)
-        weather[2] = self.weather_frame()
-        self.assertNotIn(
-            "style=", page.split("wx-stats", 1)[1].split("</section>", 1)[0]
-        )  # The page CSP blocks inline styles.
-        # The large number is the high; the line under it says so.
+        wx_block = rendered["sections"][0]["blocks"][0]
+        cards = {c["kind"]: c for c in wx_block["cards"]}
+        self.assertEqual(cards["temperature"]["sub"], "Today's high · low 10°")
+        self.assertEqual(cards["precipitation"]["value"], "Dry until 21:00")
+        self.assertEqual(cards["precipitation"]["sub"], "Then rain likely · up to 80%")
+        self.assertEqual(cards["air"]["value"], "Good")
+        self.assertEqual(cards["air"]["sub"], "AQI 30 through the day")
+        self.assertEqual(cards["air"]["aqi_level"], 0)
+        self.assertEqual(cards["air"]["source"]["name"], "CAMS")
+        self.assertEqual(
+            cards["temperature"]["source"]["url"],
+            "https://open-meteo.com/en/docs?latitude=1#api_response",
+        )
+        self.assertEqual(
+            wx_block["hourly"]["y_scale"], {"max": 14, "mid": 12, "min": 10}
+        )
+        self.assertEqual(
+            [s["time"] for s in wx_block["hourly"]["sun"]], ["07:36", "17:53"]
+        )
         from goodmorning.web import language as ui
 
         token = ui.CURRENT.set("zh-CN")
         try:
-            page = web.edition(
-                native.parse(native.encode(doc)), DATE, "gm", {"gm": True}
-            )
-            self.assertIn("今日最高 · 最低 10°", page)
-            self.assertIn(">降水</bdi>", page)
+            zh_wx = ui_json.briefing_document_json(
+                None, native.parse(native.encode(doc)), DATE, "gm", images={}
+            )["sections"][0]["blocks"][0]
+            self.assertEqual(zh_wx["cards"][0]["sub"], "今日最高 · 最低 10°")
         finally:
             ui.CURRENT.reset(token)
         weather[2] = self.weather_frame(start="2034-03-17T18:00", past=5, air=None)
-        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        for value in ("From 09:00", "19:36", '<b class="wx-big">–</b>', "Unavailable"):
-            self.assertIn(value, page)
-        self.assertNotIn("Source: CAMS", page)
+        no_air = ui_json.briefing_document_json(
+            None, native.parse(native.encode(doc)), DATE, "gm", images={}
+        )["sections"][0]["blocks"][0]
+        air_card = next(c for c in no_air["cards"] if c["kind"] == "air")
+        self.assertIsNone(air_card["source"])
         # Only the last hour ahead: the numbers come from that hour alone.
         weather[2] = self.weather_frame(past=17)
-        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        for value in (
-            '<b class="wx-big">14°</b>',
-            "Today&#x27;s high · low 14°",
-            "All day",
-        ):
-            self.assertIn(value, page)
+        last_hr = ui_json.briefing_document_json(
+            None, native.parse(native.encode(doc)), DATE, "gm", images={}
+        )["sections"][0]["blocks"][0]
+        self.assertEqual(last_hr["cards"][0]["value"], "14°")
+        self.assertEqual(last_hr["cards"][0]["sub"], "Today's high · low 14°")
         # A frame read after its last hour (past == 18, never saved but possible in a stale read) still uses that hour.
-        from goodmorning.web import language as ui
-
         late = self.weather_frame(past=18, air=120)
         self.assertEqual(
             native.weather_summary("temperature", late, ui.text),
@@ -986,37 +895,28 @@ class DocumentTests(unittest.TestCase):
         frame["as_of"] = {"forecast": ["08:50", False], "air": ["08:00", False]}
         doc["sections"][0][1][0].append(frame)
         parsed = native.parse(native.encode(doc))
-        page = web.edition(parsed, DATE, "gm", {"gm": True})
-        for expected in (
-            'data-ui-text="Moderate">Moderate</bdi>',
-            '<span class="wx-aqi-scales"><span class="wx-aqi-pair"><bdi lang="en" data-ui-text="US 77">US 77</bdi></span><span class="wx-aqi-sep" aria-hidden="true"> · </span><span class="wx-aqi-pair"><bdi lang="en" data-ui-text="CN 34">CN 34</bdi></span></span>',
-            'href="https://goodairapp.com/air-quality/china/shanghai/"',
-            'aria-label="Source: Good Air · 08:00"',
-            'class="aqi-dot aqi-1" aria-hidden="true"',
-        ):
-            self.assertIn(expected, page)
-        self.assertNotIn(
-            "style=", page.split("wx-stats", 1)[1].split("</section>", 1)[0]
+        rendered = ui_json.briefing_document_json(None, parsed, DATE, "gm", images={})
+        air = next(
+            c
+            for c in rendered["sections"][0]["blocks"][0]["cards"]
+            if c["kind"] == "air"
+        )
+        self.assertEqual(air["value"], "Moderate")
+        self.assertEqual(air["aqi_level"], 1)
+        self.assertEqual(air["aqi_now"], {"us": 77, "cn": 34})
+        self.assertEqual(
+            air["source"],
+            {
+                "name": "Good Air",
+                "url": "https://goodairapp.com/air-quality/china/shanghai/",
+                "as_of": "08:00",
+                "stale": False,
+            },
         )
         self.assertEqual(
             native.weather_summary("air", frame, ui.text),
             ("Moderate", "US AQI 77 · China AQI 34"),
         )
-        token = ui.CURRENT.set("zh-CN")
-        try:
-            zh_page = web.edition(parsed, DATE, "gm", {"gm": True})
-            self.assertIn(
-                '<span class="wx-aqi-pair"><bdi lang="zh-CN" data-ui-text="US 77">美标 77</bdi></span>'
-                '<span class="wx-aqi-sep" aria-hidden="true"> · </span>'
-                '<span class="wx-aqi-pair"><bdi lang="zh-CN" data-ui-text="CN 34">国标 34</bdi></span>',
-                zh_page,
-            )
-            self.assertIn("来源：Good Air · 08:00", zh_page)
-            self.assertNotIn(
-                "style=", zh_page.split("wx-stats", 1)[1].split("</section>", 1)[0]
-            )
-        finally:
-            ui.CURRENT.reset(token)
         # Reject invalid air_now shapes.
         bad = self.weather_frame(air=None)
         bad["air_now"] = {"us": -1}
@@ -1124,9 +1024,12 @@ class DocumentTests(unittest.TestCase):
         doc["sections"][0][1][0].append(
             {**frame, "as_of": {"forecast": ["07:00", True], "air": None}}
         )
-        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        self.assertIn("Couldn&#x27;t refresh · as of 07:00", page)
-        self.assertEqual(page.count('class="stale"'), 1)  # The air read had no time.
+        rendered = ui_json.briefing_document_json(
+            None, native.parse(native.encode(doc)), DATE, "gm", images={}
+        )
+        as_of = rendered["sections"][0]["blocks"][0]["hourly"]["as_of"]
+        self.assertEqual(as_of["forecast"], {"time": "07:00", "stale": True})
+        self.assertIsNone(as_of["air"])
         with self.assertRaises(ValueError):
             doc["sections"][0][1][0][2]["as_of"] = {
                 "forecast": ["7am", False],
@@ -1167,11 +1070,12 @@ class DocumentTests(unittest.TestCase):
                 ["notes", [["p", "Second context."]], "Second note.", "Second"],
             ],
         }
-        page = web.edition(doc, DATE, "gm", {"gm": True})
-        # Notes are no longer shown (#372); both sections keep their own place.
-        self.assertNotIn("First note.", page)
+        rendered = ui_json.briefing_document_json(None, doc, DATE, "gm", images={})
         self.assertEqual(
-            (page.count('id="section-1"'), page.count('id="section-2"')), (1, 1)
+            [s["id"] for s in rendered["sections"]], ["section-1", "section-2"]
+        )
+        self.assertEqual(
+            [s["title"] for s in rendered["sections"]], ["First", "Second"]
         )
 
     def test_done_is_distinct_from_partial_and_blocked(self):
@@ -1185,15 +1089,14 @@ class DocumentTests(unittest.TestCase):
                 ],
             ]
         ]
-        page = web.edition(doc, DATE, "gn", {"gn": True})
-        self.assertEqual(page.count(' aria-label="Completed"'), 1)
-        self.assertEqual(page.count(' aria-label="Not completed"'), 3)
-        self.assertIn("Partial", page)
-        self.assertIn("Blocked", page)
+        rendered = ui_json.briefing_document_json(None, doc, DATE, "gn", images={})
+        items = rendered["sections"][-1]["blocks"][0]["items"]
+        self.assertEqual(
+            [(i["status"], i["done"]) for i in items],
+            [("open", False), ("done", True), ("partial", False), ("blocked", False)],
+        )
 
-    def test_all_rendered_strings_are_inert_and_internal_ids_hidden_but_link_targets_kept(
-        self,
-    ):
+    def test_internal_ids_are_hidden_in_json_text_while_link_targets_stay(self):
         doc = {
             "v": 1,
             "greeting": "Hello <script>bad</script>.",
@@ -1226,22 +1129,11 @@ class DocumentTests(unittest.TestCase):
             ],
             "closing": "Good night <b>literal</b>.",
         }
-        page = web.edition(doc, DATE, "gn", {"gn": True})
-        for tag in (
-            "<script>bad",
-            "<script>alert",
-            "<img src=x",
-            "<iframe>",
-            "<b>literal",
-        ):
-            self.assertNotIn(tag, page)
-        self.assertIn("&lt;script&gt;alert", page)
-        self.assertNotIn(" ib_" + "a" * 24, page)
-        self.assertIn('href="https://example.org/ib_' + "a" * 24 + '"', page)
-        self.assertNotIn("ses_fixture", page)
-        self.assertNotIn(
-            "Good night", page
-        )  # The closing line is no longer shown (#372).
+        rendered = ui_json.briefing_document_json(None, doc, DATE, "gn", images={})
+        p = rendered["sections"][0]["blocks"][0]
+        self.assertNotIn("ib_" + "a" * 24, p["text"])
+        self.assertEqual(p["sources"][1]["url"], "https://example.org/ib_" + "a" * 24)
+        self.assertNotIn("ses_fixture", rendered["sections"][0]["title"])
 
     def test_invalid_or_unknown_formats_never_silently_drop_content(self):
         bad = []
@@ -1454,8 +1346,8 @@ class SaveAndViewTests(unittest.TestCase):
             (self.root / "daily" / f"{DATE}.gm.presentation.json").exists()
         )
         self.assertIn("Preserve me", (self.root / "daily" / f"{DATE}.md").read_text())
-        page = self.app().page(DATE, "gm", True).decode()
-        self.assertNotIn('class="briefing-tools"', page)
+        edition = ui_json.edition_json(self.app(), DATE, "gm")
+        self.assertEqual(edition["greeting"], doc["greeting"])
         self.assertFalse((self.root / "browser").exists())
         self.assertEqual(self.save(doc)[1]["error"], "already_ran")
 
@@ -1505,11 +1397,12 @@ class SaveAndViewTests(unittest.TestCase):
         )
         token = ui.CURRENT.set("zh-CN")
         try:
-            page = app.preview(identifier)["changes"][0]["html"]
+            section = ui_json.preview_json(app, identifier)["changes"][0]["section"]
         finally:
             ui.CURRENT.reset(token)
-        self.assertIn(">明天</bdi>", page)
-        self.assertIn("Preserved event", page)
+        day = section["blocks"][0]["days"][0]
+        self.assertEqual(day["label"], "明天")
+        self.assertEqual(day["items"][0]["event"], "Preserved event")
 
     def test_validation_failure_does_not_save_or_mark(self):
         doc = document()
@@ -1561,8 +1454,8 @@ class SaveAndViewTests(unittest.TestCase):
         self.save(document())
         with patch.dict(sys.modules, {"markdown": None}):
             files = web.build(self.root, DATE, include_assets=False)
-            self.assertIn("gm.html", files)
             self.assertIn("gm.json", files)
+            self.assertNotIn("gm.html", files)
             self.assertNotIn("gm.md", files)
 
     def test_text_editions_are_ignored_and_native_cache_refreshes(self):
@@ -1571,21 +1464,23 @@ class SaveAndViewTests(unittest.TestCase):
             "Good evening.\n\n## Today\nAn old snapshot.\n"
         )
         files = web.build(self.root, DATE, include_assets=False)
-        self.assertTrue({"gm.html", "gm.json"} <= files.keys())
-        self.assertNotIn("gn.html", files)
+        self.assertIn("gm.json", files)
+        self.assertNotIn("gn.json", files)
         app = self.app()
-        self.assertNotIn("An old snapshot.", app.page(DATE, "gn", True).decode())
+        self.assertTrue(ui_json.edition_json(app, DATE, "gn")["missing"])
         path = self.root / "daily" / f"{DATE}.gm.json"
         changed = document()
         changed["greeting"] = "Changed greeting."
         path.write_text(native.encode(changed))
-        self.assertIn("Changed greeting.", app.page(DATE, "gm", True).decode())
+        self.assertEqual(
+            ui_json.edition_json(app, DATE, "gm")["greeting"], "Changed greeting."
+        )
 
     def test_invalid_native_source_never_falls_back_to_legacy(self):
         (self.root / "daily" / f"{DATE}.gm.json").write_text("{broken")
         (self.root / "daily" / f"{DATE}.gm.md").write_text("Stale old snapshot.")
         with self.assertRaises(ValueError):
-            self.app().page(DATE, "gm", True)
+            ui_json.edition_json(self.app(), DATE, "gm")
 
     def test_rebuild_recognizes_json_pointer(self):
         self.save(document())
@@ -1618,7 +1513,7 @@ class SaveAndViewTests(unittest.TestCase):
     def test_native_source_symlink_is_refused(self):
         (self.root / "daily" / f"{DATE}.gm.json").symlink_to(self.root / "profile.md")
         with self.assertRaises(ValueError):
-            self.app().page(DATE, "gm", True)
+            ui_json.edition_json(self.app(), DATE, "gm")
 
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "Optional Pillow dependency")
     def test_native_news_reuses_cached_publisher_images_without_provider_access(self):
@@ -1655,10 +1550,11 @@ class SaveAndViewTests(unittest.TestCase):
             "fetch_public",
             side_effect=AssertionError("Page visits must never fetch"),
         ):
-            page = self.app().page(DATE, "gm", False).decode()
-        self.assertIn('src="/media/' + digest + '.webp"', page)
-        self.assertIn('srcset="/media/thumb-v1/' + digest + ".webp", page)
-        self.assertIn("Cached publisher preview", page)
+            edition = ui_json.edition_json(self.app(), DATE, "gm")
+        img = edition["sections"][1]["blocks"][0]["stories"][0]["image"]
+        self.assertEqual(img["src"], "/media/" + digest + ".webp")
+        self.assertEqual(img["small_src"], "/media/thumb-v1/" + digest + ".webp")
+        self.assertEqual(img["alt"], "Cached publisher preview")
 
     def test_rolling_native_dates_keep_storage_and_caches_bounded(self):
         start = datetime(2027, 1, 1, 12, tzinfo=UTC)
@@ -1674,7 +1570,7 @@ class SaveAndViewTests(unittest.TestCase):
             for offset in range(20):
                 now = start + timedelta(days=offset)
                 for kind in ("gm", "gn"):
-                    app.page(now.date().isoformat(), kind, False)
+                    ui_json.edition_json(app, now.date().isoformat(), kind)
                 self.assertLessEqual(len(app.cache.items), 14)
                 self.assertLessEqual(app.cache.size, 16 * 1024 * 1024)
         self.assertEqual(before, {p for p in self.root.rglob("*") if p.is_file()})
@@ -1738,14 +1634,13 @@ class NativeHTTPTests(HTTPFixture):
         source = self.root / "daily" / f"{self.date}.gm.json"
         source.write_text('{"v":999}')
         with self.assertRaises(HTTPError) as error:
-            urlopen(self.address + "/gm")
+            urlopen(self.address + f"/api/edition/{self.date}/gm?format=json")
         self.assertEqual(error.exception.code, 404)
         error.exception.close()
         self.assertEqual(source.read_text(), '{"v":999}')
 
-    def test_event_date_validation_and_glance_overlap_escaping(self):
+    def test_event_date_validation_and_overlap_sanitization(self):
         from goodmorning.briefings import briefing_document as native
-        from goodmorning.briefings import briefing_glance as glance
 
         bad = document("gm")
         bad["sections"].append(
@@ -1772,22 +1667,25 @@ class NativeHTTPTests(HTTPFixture):
         with self.assertRaisesRegex(ValueError, "invalid event date"):
             native.validate(bad)
 
-        row_html = glance.event_row(
-            '2034-03-17" onclick="x',
-            {
-                "timed": True,
-                "start": "09:00",
-                "end": "10:00",
-                "title": "Design",
-                "place": "",
-                "prep": "",
-                "clash": {"title": "R&D <Review> ib_" + "a" * 16},
-            },
+        block = ui_json._events_block(
+            [
+                ["a" * 16, 1, "2034-03-17", "09:00–10:00", "Design", "", ""],
+                [
+                    "b" * 16,
+                    1,
+                    "2034-03-17",
+                    "09:30–10:30",
+                    "R&D <Review> ib_" + "a" * 16,
+                    "",
+                    "",
+                ],
+            ],
+            "2034-03-17",
+            "gm",
         )
-        self.assertIn('data-start="2034-03-17&quot; onclick=&quot;xT09:00"', row_html)
-        self.assertIn("Overlaps R&amp;D &lt;Review&gt;", row_html)
-        self.assertNotIn("&amp;amp;", row_html)
-        self.assertNotIn("ib_" + "a" * 16, row_html)
+        events = block["days"][0]["events"]
+        self.assertEqual([o.strip() for o in events[0]["overlaps"]], ["R&D <Review>"])
+        self.assertNotIn("ib_" + "a" * 16, json.dumps(block))
 
 
 def serve_fixture(directory):

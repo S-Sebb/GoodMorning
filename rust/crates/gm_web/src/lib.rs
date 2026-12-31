@@ -524,12 +524,6 @@ mod wasm_entry {
         })
     }
 
-    /// Browser JS bridge: notifies the running Rust app of an external push subscription update.
-    #[wasm_bindgen]
-    pub fn gm_web_set_push_result(enabled: bool, error: Option<String>) {
-        host::apply_external_push_result(enabled, error);
-    }
-
     /// Browser JS bridge: uploads a picked custom secretary avatar image (`day`, `night`, or
     /// `profile`) directly to `POST /api/avatar/upload/{variant}` (`application/octet-stream`).
     #[wasm_bindgen]
@@ -544,4 +538,4 @@ mod wasm_entry {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use wasm_entry::{gm_web_set_push_result, gm_web_upload_avatar, gm_web_upload_file, start};
+pub use wasm_entry::{gm_web_upload_avatar, gm_web_upload_file, start};

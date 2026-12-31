@@ -165,9 +165,6 @@ pub struct BriefingJobTriggerResponse {
     pub edition: Option<EditionKind>,
 }
 
-/// Alias for briefing generation / regeneration responses.
-pub type GenerateResponse = BriefingJobTriggerResponse;
-
 // ---------------------------------------------------------------------------
 // Weather & Outlook sub-types
 // ---------------------------------------------------------------------------

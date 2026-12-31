@@ -679,12 +679,13 @@ class JobTests(unittest.TestCase):
         self.assertEqual(result["reply_context"]["language"], "zh-CN")
         self.chamber.idle()
         self.assertEqual(self.app.status(self.identifier)["state"], "ready")
-        from goodmorning.web import language
+        from goodmorning.web import language, ui_json
 
         token = language.CURRENT.set("zh-CN")
         try:
-            self.assertTrue(
-                "Ranking" in self.app.page("2026-10-11", "gm", True).decode()
+            self.assertIn(
+                "Ranking",
+                json.dumps(ui_json.edition_json(self.app, "2026-10-11", "gm")),
             )
         finally:
             language.CURRENT.reset(token)
@@ -1512,9 +1513,11 @@ class JobTests(unittest.TestCase):
             act(self.root, self.identifier, "ses_fixture", "finish", {})
         self.chamber.idle()
         self.assertEqual(self.app.status(self.identifier)["state"], "stopped")
-        page = self.app.page("2026-10-11", "gm", False).decode()
-        self.assertIn("&quot;missing&quot;: true", page)
-        self.assertIn('id="generation"', page)
+        from goodmorning.web import ui_json
+
+        edition = ui_json.edition_json(self.app, "2026-10-11", "gm")
+        self.assertTrue(edition["missing"])
+        self.assertEqual(edition["job"], self.identifier)
         before = {p: p.read_bytes() for p in (self.root / "daily").iterdir()}
         self.assertTrue(
             act(self.root, self.identifier, "ses_fixture", "finish", {})["saved"]
@@ -2212,8 +2215,10 @@ class JobTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replaced"):
             act(self.root, self.identifier, "ses_fixture", "init", {})
         self.assertEqual(self.app.status(self.identifier)["state"], "stopped")
-        self.assertIn(
-            'id="regenerate"', self.app.page("2026-10-11", "gm", False).decode()
+        from goodmorning.web import ui_json
+
+        self.assertTrue(
+            ui_json.edition_json(self.app, "2026-10-11", "gm")["can_regenerate"]
         )
         act(
             self.root,
@@ -2352,10 +2357,20 @@ class JobTests(unittest.TestCase):
         act(self.root, identifier, "ses_replacement", "finish", {})
         saved = json.loads((self.root / "daily/2026-10-11.gm.json").read_text())
         self.assertEqual(saved["sections"], sections)
-        page = self.app.page("2026-10-11", "gm", False).decode()
-        self.assertNotIn(old, page)
-        self.assertEqual(page.count(current + "</div>"), 1)
-        self.assertEqual(page.count('class="task-card task"'), 3)
+        from goodmorning.web import ui_json
+
+        edition = ui_json.edition_json(self.app, "2026-10-11", "gm")
+        serialized = json.dumps(edition["sections"])
+        self.assertNotIn(old, serialized)
+        self.assertEqual(serialized.count(current), 1)
+        task_count = sum(
+            len(item["items"])
+            for sec in edition["sections"]
+            for blk in sec["blocks"]
+            for item in (blk.get("days") or [blk])
+            if "items" in item
+        )
+        self.assertEqual(task_count, 3)
         after = {
             task["id"]: task for task in inspect(path.read_text(), "2026-10-11")[2]
         }
@@ -2584,8 +2599,10 @@ class JobTests(unittest.TestCase):
             )
         self.assertNotEqual(result["job"], self.identifier)
         self.assertIn("replacement", self.app.jobs["2026-10-11.gm"])
-        self.assertIn(
-            'id="regenerate"', self.app.page("2026-10-11", "gm", False).decode()
+        from goodmorning.web import ui_json
+
+        self.assertTrue(
+            ui_json.edition_json(self.app, "2026-10-11", "gm")["can_regenerate"]
         )
 
     def test_regeneration_reconciles_uncertain_feedback_before_reusing_it(self):
@@ -3264,8 +3281,6 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         self.assertEqual(daily_text2.count("Completed: Water plants"), 1)
 
     def test_http_reply_conflict_returns_409_with_localized_refresh_guidance(self):
-        import html
-        import re
         from urllib.error import HTTPError
         from urllib.request import Request, urlopen
 
@@ -3294,11 +3309,8 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         server = start_server(self.app)
         self.addCleanup(server.shutdown)
         address = f"http://127.0.0.1:{server.server_port}"
-        with urlopen(address + "/gn") as response:
-            page = response.read().decode()
-        csrf = json.loads(html.unescape(re.search(r'data-config="([^"]+)"', page)[1]))[
-            "csrf"
-        ]
+        with urlopen(address + "/api/ui/bootstrap?page=gn") as response:
+            csrf = json.loads(response.read().decode())["csrf"]
         headers = {
             "Content-Type": "application/json",
             "Origin": address,

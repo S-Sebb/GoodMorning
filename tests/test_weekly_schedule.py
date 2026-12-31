@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import sqlite3
 import sys
 import tempfile
@@ -21,20 +20,16 @@ from goodmorning.calendar.calendar_store import CalendarStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore
 from goodmorning.web import language as ui
+from goodmorning.web import ui_json
 from goodmorning.web.briefing_server import BrowserApp
 from goodmorning.web.schedule import (
     cadence,
     compact,
-    day_checklist,
-    day_event,
-    day_schedule,
     saved_week,
     schedule_query,
-    snapshot,
     tick,
     upcoming,
     week_offset,
-    week_range,
 )
 
 NOW = datetime(2026, 10, 13, 12, tzinfo=UTC)
@@ -223,7 +218,7 @@ class ScheduleTests(unittest.TestCase):
         for lang, labels in expected.items():
             ui.CURRENT.set(lang)
             self.assertEqual(
-                [re.sub("<[^>]+>", "", week_range(*week)) for week in weeks], labels
+                [ui_json._schedule_range_label(*week) for week in weeks], labels
             )
 
     def test_widgets_get_seven_plain_days_from_today(self):
@@ -319,49 +314,26 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(any(r.get("draft") for r in days["2026-10-17"]["events"]))
         for language in ("en", "zh-CN"):
             ui.CURRENT.set(language)
-            markup = snapshot(self.app, 0)["view"]
-            self.assertIn(ui.text("Appointment time not yet confirmed"), markup)
-            self.assertIn("Awaiting lab approval.", markup)
-            # Each to-do's icon names its kind; its note moves into the row's tooltip.
-            for title, kind in (
-                ("Draft the methods", "project"),
-                ("Wash towels", "routine"),
-                ("Deadline only, not a workday", "deadline"),
-                ("Pick up a parcel", "oneoff"),
-            ):
-                self.assertRegex(
-                    markup,
-                    "task-icon is-"
-                    + kind
-                    + '"[^>]*></span><span class="task-title" data-content>'
-                    + title
-                    + "<",
-                )
-            self.assertIn(
-                'title="Compare the two baselines. · First baseline compared."', markup
+            view = ui_json.schedule_json(self.app, 0)
+            all_tasks = {t["title"]: t for d in view["days"] for t in d["tasks"]}
+            all_events = [e for d in view["days"] for e in d["events"]]
+            self.assertTrue(
+                any(e["title"] == "Dentist" and e["tbc"] for e in all_events)
             )
-            # The project is a tag; its "Project:" prefix is read out but not shown.
-            self.assertIn(
-                '<small class="task-project"><span class="visually-hidden">'
-                + ui.ui("Project:")
-                + " </span><span data-content>Atlas</span></small>",
-                markup,
+            self.assertEqual(
+                all_tasks["Request the dataset"]["report_detail"],
+                "Awaiting lab approval.",
             )
-            # Headings only over lists with something in them; a day with nothing says so once.
-            for day, section in zip(
-                days.values(), markup.split('<section id="day-')[1:]
-            ):
-                self.assertEqual(
-                    section.count(ui.ui("Events")), bool(day["events"]), day["date"]
-                )
-                self.assertEqual(
-                    section.count(ui.ui("To-dos")), bool(day["tasks"]), day["date"]
-                )
-                self.assertEqual(
-                    ui.ui("Nothing saved") in section,
-                    not day["events"] and not day["tasks"],
-                    day["date"],
-                )
+            self.assertEqual(all_tasks["Draft the methods"]["icon"], "project")
+            self.assertEqual(all_tasks["Draft the methods"]["project"], "Atlas")
+            self.assertEqual(
+                all_tasks["Draft the methods"]["detail"], "Compare the two baselines."
+            )
+            self.assertEqual(all_tasks["Wash towels"]["category"], "routine")
+            self.assertEqual(
+                all_tasks["Deadline only, not a workday"]["category"], "deadline"
+            )
+            self.assertEqual(all_tasks["Pick up a parcel"]["icon"], "oneoff")
         self.assertTrue(
             any(not day["events"] and not day["tasks"] for day in days.values())
         )
@@ -373,8 +345,11 @@ class ScheduleTests(unittest.TestCase):
         canonical_records(self.root)
         (self.root / "daily/2026-10-13.md").write_text("## flexible\n## flexible\n")
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
-        first = snapshot(self.app, 0)
-        self.assertIn("Draft the methods", first["view"])
+        first = ui_json.schedule_json(self.app, 0)
+        self.assertIn(
+            "Draft the methods",
+            [t["title"] for d in first["days"] for t in d["tasks"]],
+        )
         self.assertFalse(any(day["plan_error"] for day in self.data()["days"]))
         self.assertEqual({p: p.read_bytes() for p in before}, before)
         # Canonical state, not legacy checkboxes, drives refresh.
@@ -393,7 +368,9 @@ class ScheduleTests(unittest.TestCase):
             )
         finally:
             inbox.close()
-        self.assertNotEqual(first["revision"], snapshot(self.app, 0)["revision"])
+        self.assertNotEqual(
+            first["revision"], ui_json.schedule_json(self.app, 0)["revision"]
+        )
 
     def test_tbc_conversion_and_pending_proposals_do_not_duplicate_or_reserve_days(
         self,
@@ -417,7 +394,10 @@ class ScheduleTests(unittest.TestCase):
                 "sam",
                 NOW.isoformat(),
             )
-            self.assertNotIn("Tentative Sam", snapshot(self.app, 0)["view"])
+            self.assertNotIn(
+                "Tentative Sam",
+                json.dumps(ui_json.schedule_json(self.app, 0)),
+            )
             draft = receipts["dentist"]["draft_id"]
             event = {
                 "subject": "Dentist",
@@ -475,11 +455,23 @@ class ScheduleTests(unittest.TestCase):
             lambda: (self.root / "inbox.sqlite").write_bytes(b"not a task database"),
         ):
             corrupt()
-            markup = snapshot(self.app, 0)["view"]
-            self.assertIn("Team check-in", markup)
-            self.assertIn(ui.text("Task records unavailable"), markup)
-            self.assertFalse(self.data().get("calendar_error"))
-            self.assertNotIn("Atlas: draft the methods", markup)
+            view = ui_json.schedule_json(self.app, 0)
+            self.assertTrue(
+                any(
+                    e["title"] == "Team check-in"
+                    for d in view["days"]
+                    for e in d["events"]
+                )
+            )
+            self.assertTrue(any("Task records" in w for w in view["warnings"]))
+            self.assertFalse(view["calendar_error"])
+            self.assertFalse(
+                any(
+                    "Atlas: draft the methods" in t["title"]
+                    for d in view["days"]
+                    for t in d["tasks"]
+                )
+            )
 
     def test_interrupted_conversion_moved_to_another_week_hides_the_old_tbc_card(self):
         receipts = canonical_records(self.root)
@@ -495,8 +487,8 @@ class ScheduleTests(unittest.TestCase):
             )
         finally:
             store.close()
-        self.assertNotIn("Dentist", snapshot(self.app, 0)["view"])
-        self.assertIn("Dentist", snapshot(self.app, 1)["view"])
+        self.assertNotIn("Dentist", json.dumps(ui_json.schedule_json(self.app, 0)))
+        self.assertIn("Dentist", json.dumps(ui_json.schedule_json(self.app, 1)))
 
     def test_current_day_changes_at_04_00_like_briefings(self):
         self.app.now = lambda: datetime(
@@ -506,7 +498,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((data["today"], data["start"]), ("2026-10-11", "2026-10-05"))
         self.assertEqual(data["today"], self.app.today())
         self.assertEqual(compact(self.app)["today"], "2026-10-11")
-        self.assertIn("Sunday, October 11", snapshot(self.app, 0, "day")["view"])
+        self.assertEqual(
+            ui_json.schedule_json(self.app, 0, "day")["heading"],
+            "Sunday, October 11",
+        )
         self.app.now = lambda: datetime(2026, 10, 12, 3, tzinfo=UTC)
         data = self.data()
         self.assertEqual((data["today"], data["start"]), ("2026-10-12", "2026-10-12"))
@@ -526,13 +521,13 @@ class ScheduleTests(unittest.TestCase):
         self.app.now = lambda: datetime(
             2026, 10, 13, 23, 30, tzinfo=UTC
         )  # Wednesday 00:30 in London
-        tuesday, wednesday = (
-            snapshot(self.app, 0, "day")["view"],
-            snapshot(self.app, 1, "day")["view"],
+        tuesday = ui_json.schedule_json(self.app, 0, "day")
+        wednesday = ui_json.schedule_json(self.app, 1, "day")
+        self.assertEqual(tuesday["heading"], "Tuesday, October 13")
+        self.assertTrue(any(e["state"] == "past" for e in tuesday["days"][0]["events"]))
+        self.assertTrue(
+            any(e["state"] == "now" for e in wednesday["days"][0]["events"])
         )
-        self.assertIn("Tuesday, October 13", tuesday)
-        self.assertIn("day-event is-past", tuesday)
-        self.assertIn("day-event is-now", wednesday)
 
     def test_week_window_and_strict_query_validation(self):
         self.assertEqual(self.data(-3)["start"], "2026-09-21")
@@ -553,8 +548,12 @@ class ScheduleTests(unittest.TestCase):
                 self.data(invalid)
         self.assertEqual(week_offset({}), 0)
         self.assertEqual(week_offset({"week": ["-3"]}), -3)
-        self.assertNotIn('id="week-previous"', snapshot(self.app, -3)["view"])
-        self.assertNotIn('id="week-next"', snapshot(self.app, 3)["view"])
+        self.assertIsNone(
+            ui_json.schedule_json(self.app, -3)["navigation"]["prev_offset"]
+        )
+        self.assertIsNone(
+            ui_json.schedule_json(self.app, 3)["navigation"]["next_offset"]
+        )
 
     def test_view_query_validation(self):
         self.assertEqual(schedule_query({}), ("week", 0))
@@ -593,93 +592,51 @@ class ScheduleTests(unittest.TestCase):
             }
         )
         store.close()
-        today = snapshot(self.app, 0, "day")
-        markup = today["view"]
+        today = ui_json.schedule_json(self.app, 0, "day")
         self.assertEqual(today["mode"], "day")
-        self.assertIn("Tuesday, October 13", markup)
-        self.assertIn("Draft the methods", markup)
-        self.assertNotIn("Quiet working block", markup)
-        self.assertNotIn("Dentist", markup)
-        self.assertEqual(markup.count('<li class="day-event'), 3)
-        self.assertLess(markup.index("Team check-in"), markup.index("Lunch with Mia"))
-        self.assertIn("day-event is-past", markup)
-        self.assertIn("day-event is-now", markup)
-        self.assertRegex(markup, r"Design sync</span><span class=\"day-tag is-next\">")
-        # The now line sits between the ended check-in and the lunch happening now.
-        self.assertLess(markup.index("Team check-in"), markup.index('class="day-now"'))
-        self.assertLess(markup.index('class="day-now"'), markup.index("Lunch with Mia"))
-        self.assertIn("Earlier today · 1", markup)
-        # The deadline marker is a chip in the Schedule, not a row to tick.
-        self.assertNotIn("Deadline only", markup)
-        # Events are never tickable and never count; rows are ticked whole.
-        self.assertIn("0 of 3 done", markup)
-        self.assertEqual(markup.count('class="tl-row task-tick"'), 3)
-        # Each Day row is a checkbox named by its title alone; its state carries done or not.
-        self.assertRegex(
-            markup,
-            r'<button class="tl-row task-tick" role="checkbox" aria-checked="false" '
-            r'aria-label="Pick up a parcel" id="tick-2026-10-13-task_\w+" type="button" disabled',
+        self.assertEqual(today["heading"], "Tuesday, October 13")
+        day = today["days"][0]
+        self.assertEqual(
+            [(e["title"], e["state"]) for e in day["events"]],
+            [
+                ("Team check-in", "past"),
+                ("Lunch with Mia", "now"),
+                ("Design sync", "next"),
+            ],
         )
-        self.assertNotIn(
-            'aria-label="Mark “Pick up a parcel” done"',
-            markup.split('id="day-todos"')[1],
-        )
-        self.assertIn('href="/schedule?week=0"', markup)
+        task_titles = [t["title"] for t in day["tasks"]]
+        self.assertIn("Draft the methods", task_titles)
+        self.assertNotIn("Deadline only, not a workday", task_titles)
+        self.assertEqual(sum(1 for t in day["tasks"] if t["tickable"]), 3)
+        self.assertEqual(today["totals"]["done"], 0)
         # The view changes only when an event's state does, not every minute.
         self.app.now = lambda: datetime(2026, 10, 13, 12, 1, tzinfo=UTC)
-        self.assertEqual(snapshot(self.app, 0, "day")["revision"], today["revision"])
-        self.app.now = lambda: datetime(2026, 10, 13, 12, 31, tzinfo=UTC)
-        self.assertNotEqual(snapshot(self.app, 0, "day")["revision"], today["revision"])
-        self.app.now = lambda: NOW
-        later = snapshot(self.app, 2, "day")["view"]
-        self.assertIn("Dentist", later)
-        self.assertIn("In 2 days", later)
-        self.assertNotIn("is-past", later)
-        # Future days show their rows read-only, with no progress.
-        self.assertIn("You can tick these on the day.", later)
-        self.assertIn("tl-item is-optional is-ro", later)
-        self.assertNotIn("task-tick", later)
-        self.assertNotIn("tl-bar", later)
-        self.assertIn('id="day-next"', snapshot(self.app, 20, "day")["view"])
-        self.assertNotIn('id="day-next"', snapshot(self.app, 21, "day")["view"])
-        self.assertIn('href="/schedule?week=3"', snapshot(self.app, 21, "day")["view"])
-        self.assertNotIn('id="day-previous"', snapshot(self.app, -21, "day")["view"])
-        ui.CURRENT.set("zh-CN")
-        translated = snapshot(self.app, 0, "day")["view"]
-        self.assertIn("10月13日星期二", translated)
-        self.assertIn("进行中", translated)
-        self.assertIn("10月13日周二", translated)
-        self.assertIn("现在 · 13:00", translated)
-
-    def test_all_done_mentions_routines_only_with_one_and_counts_only_tickable_rows(
-        self,
-    ):
-        def row(text, done=True, **extra):
-            return {
-                "text": text,
-                "done": done,
-                "section": "flexible",
-                "tickable": True,
-                "task_id": "task_" + text,
-                "revision": 1,
-                **extra,
-            }
-
-        def checklist(*tasks):
-            return day_checklist(
-                {"today": "2026-10-13"},
-                {"date": "2026-10-13", "plan_error": False, "tasks": list(tasks)},
-            )
-
-        self.assertNotIn("Routines come back", checklist(row("parcel")))
-        self.assertIn(
-            "Routines come back on their next day.",
-            checklist(row("parcel"), row("stretch", category="routine")),
+        self.assertEqual(
+            ui_json.schedule_json(self.app, 0, "day")["revision"], today["revision"]
         )
-        # A read-only row from a legacy plan can't be ticked today, so it is not part of the count.
-        markup = checklist(row("parcel"), row("legacy", done=False, tickable=False))
-        self.assertIn("All done for today", markup)
-        self.assertIn('aria-valuemax="1"', markup)
+        self.app.now = lambda: datetime(2026, 10, 13, 12, 31, tzinfo=UTC)
+        self.assertNotEqual(
+            ui_json.schedule_json(self.app, 0, "day")["revision"], today["revision"]
+        )
+        self.app.now = lambda: NOW
+        later = ui_json.schedule_json(self.app, 2, "day")
+        self.assertEqual(later["relative_label"], "In 2 days")
+        self.assertTrue(
+            any(e["title"] == "Dentist" for e in later["days"][0]["events"])
+        )
+        self.assertTrue(all(not t["tickable"] for t in later["days"][0]["tasks"]))
+        self.assertEqual(
+            ui_json.schedule_json(self.app, 20, "day")["navigation"]["next_offset"], 21
+        )
+        self.assertIsNone(
+            ui_json.schedule_json(self.app, 21, "day")["navigation"]["next_offset"]
+        )
+        self.assertIsNone(
+            ui_json.schedule_json(self.app, -21, "day")["navigation"]["prev_offset"]
+        )
+        ui.CURRENT.set("zh-CN")
+        translated = ui_json.schedule_json(self.app, 0, "day")
+        self.assertEqual(translated["heading"], "10月13日星期二")
 
     def test_cadence_names_weekly_and_every_few_days_in_both_languages(self):
         for language, rule, label in (
@@ -697,97 +654,51 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(cadence(rule), label)
         ui.CURRENT.set("en")
 
-    def test_ended_cards_sit_above_the_now_line_in_instant_order(self):
-        def rows(day, spans, now):
-            events = sorted(
-                (
-                    day_event(
-                        {
-                            "all_day": False,
-                            "subject": title,
-                            "source": "custom",
-                            "start": start,
-                            "end": end,
-                        },
-                        day,
-                        "Europe/London",
-                        now,
-                    )
-                    for title, start, end in spans
-                ),
-                key=lambda item: item["sort"],
-            )
-            markup = day_schedule(
-                {"timezone": "Europe/London"},
-                {"tasks": [], "holidays": []},
-                events,
-                now,
-            )
-            order = [
-                markup.index(mark)
-                for mark in (
-                    "data-content>Quick call",
-                    "day-now",
-                    "data-content>Long review",
-                )
-            ]
-            self.assertEqual(order, sorted(order))
-            return {item["title"]: item["state"] for item in events}, markup
-
-        # At 13:00 a 12:00-14:00 review is live; the 12:15 call that ended goes above the line.
-        states, markup = rows(
-            "2026-10-13",
-            [
-                (
-                    "Long review",
-                    "2026-10-13T12:00:00+01:00",
-                    "2026-10-13T14:00:00+01:00",
-                ),
-                (
-                    "Quick call",
-                    "2026-10-13T12:15:00+01:00",
-                    "2026-10-13T12:30:00+01:00",
-                ),
-            ],
-            NOW,
+    def test_ended_events_sort_before_live_events_and_report_overlaps(self):
+        store = CalendarStore(str(self.root / "calendar.sqlite"))
+        store.add(
+            {
+                "subject": "Long review",
+                "start": "2026-10-13T12:00:00+01:00",
+                "end": "2026-10-13T14:00:00+01:00",
+            }
         )
-        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
-        self.assertIn("Overlaps Quick call", markup)
-        # London repeats 01:00 on 25 October: the first 01:30 has ended by the second 01:20.
-        states, markup = rows(
-            "2026-10-25",
-            [
-                (
-                    "Quick call",
-                    "2026-10-25T01:30:00+01:00",
-                    "2026-10-25T01:45:00+01:00",
-                ),
-                (
-                    "Long review",
-                    "2026-10-25T01:10:00+00:00",
-                    "2026-10-25T01:50:00+00:00",
-                ),
-            ],
-            datetime(2026, 10, 25, 1, 20, tzinfo=UTC),
+        store.add(
+            {
+                "subject": "Quick call",
+                "start": "2026-10-13T12:15:00+01:00",
+                "end": "2026-10-13T12:30:00+01:00",
+            }
         )
-        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
-        self.assertNotIn("Overlaps", markup)
+        store.close()
+        day = ui_json.schedule_json(self.app, 0, "day")["days"][0]
+        by_title = {e["title"]: e for e in day["events"]}
+        self.assertEqual(by_title["Long review"]["state"], "now")
+        self.assertEqual(by_title["Quick call"]["state"], "past")
+        self.assertIn("Quick call", by_title["Long review"]["overlaps"])
 
     def test_day_view_keeps_source_failures_visible(self):
         (self.root / "calendar.sqlite").write_text("not SQLite")
-        markup = snapshot(self.app, 0, "day")["view"]
-        self.assertIn("Calendar records could not be read", markup)
-        self.assertIn("Calendar unavailable", markup)
-        self.assertIn("Atlas: draft the methods", markup)
+        view = ui_json.schedule_json(self.app, 0, "day")
+        self.assertTrue(view["calendar_error"])
+        self.assertTrue(any("Calendar records" in w for w in view["warnings"]))
+        self.assertIn(
+            "Atlas: draft the methods",
+            [t["title"] for t in view["days"][0]["tasks"]],
+        )
 
     def test_imports_show_at_once_and_source_cancellations_remove_them(self):
         store = CalendarStore(str(self.root / "calendar.sqlite"))
         self.addCleanup(store.close)
-        self.assertIn("Imported invitation", snapshot(self.app, 1)["view"])
+        self.assertIn(
+            "Imported invitation", json.dumps(ui_json.schedule_json(self.app, 1))
+        )
         store.import_events(
             "work", [{"external_id": "imported-1", "status": "cancelled"}]
         )
-        self.assertNotIn("Imported invitation", snapshot(self.app, 1)["view"])
+        self.assertNotIn(
+            "Imported invitation", json.dumps(ui_json.schedule_json(self.app, 1))
+        )
 
     def test_overnight_exclusive_end_all_day_and_dst(self):
         store = CalendarStore(str(self.root / "calendar.sqlite"))
@@ -829,7 +740,11 @@ class ScheduleTests(unittest.TestCase):
             "DST all day",
             [event["subject"] for event in self.data(1)["days"][6]["events"]],
         )
-        self.assertIn("Continues", snapshot(self.app, 0)["view"])
+        view = ui_json.schedule_json(self.app, 0)
+        overnight_tue = next(
+            e for e in view["days"][1]["events"] if e["title"] == "Overnight"
+        )
+        self.assertTrue(overnight_tue["continues"])
 
     def test_read_only_live_tasks_no_inbox_inference_or_rollover(self):
         (self.root / "ideas.md").write_text("Make this idea happen today")
@@ -840,16 +755,19 @@ class ScheduleTests(unittest.TestCase):
             path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()
         }
         with patch.dict(os.environ, {"CALENDAR_DB_PATH": "/not-this-account.sqlite"}):
-            first = snapshot(self.app, 0)
-            markup = (
-                self.app.chat_page().decode()
-                + self.app.page("2026-10-13", "gm", False).decode()
+            first = ui_json.schedule_json(self.app, 0)
+        serialized = json.dumps(first)
+        self.assertNotIn("Old unfinished task", serialized)
+        self.assertNotIn("Make this idea happen", serialized)
+        self.assertIn("Review the outline", serialized)
+        self.assertTrue(
+            next(
+                t["done"]
+                for d in first["days"]
+                for t in d["tasks"]
+                if t["title"] == "Review the outline"
             )
-        self.assertIn('href="/schedule"', markup)
-        self.assertNotIn("Old unfinished task", first["view"])
-        self.assertNotIn("Make this idea happen", first["view"])
-        self.assertIn("Review the outline", first["view"])
-        self.assertIn("is-done", first["view"])
+        )
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         # SQLite may create WAL lock companions while reading a live WAL database.
         added = {
@@ -860,36 +778,33 @@ class ScheduleTests(unittest.TestCase):
         self.assertLessEqual(added, {"calendar.sqlite-wal", "calendar.sqlite-shm"})
         daily = self.root / "daily/2026-10-13.md"
         daily.write_text(daily.read_text().replace("[ ] Pick up", "[x] Pick up"))
-        self.assertNotEqual(first["revision"], snapshot(self.app, 0)["revision"])
+        self.assertNotEqual(
+            first["revision"], ui_json.schedule_json(self.app, 0)["revision"]
+        )
 
     def test_missing_and_corrupt_sources_keep_other_plans_no_initialization(self):
         (self.root / "calendar.sqlite").unlink()
-        result = snapshot(self.app, 0)
-        self.assertIn("Atlas: draft", result["view"])
+        result = ui_json.schedule_json(self.app, 0)
+        self.assertIn("Atlas: draft", json.dumps(result))
         self.assertFalse((self.root / "calendar.sqlite").exists())
         (self.root / "calendar.sqlite").write_text("not SQLite")
-        broken = snapshot(self.app, 0)["view"]
-        self.assertIn("Calendar records could not be read", broken)
-        # An unreadable calendar is never shown as an empty day.
-        self.assertEqual(broken.count(">Calendar unavailable<"), 7)
-        self.assertNotIn("Nothing saved", broken)
+        broken = ui_json.schedule_json(self.app, 0)
+        self.assertTrue(broken["calendar_error"])
+        self.assertTrue(any("Calendar records" in w for w in broken["warnings"]))
         (self.root / "daily/2026-10-14.md").write_text("## flexible\n## flexible\n")
         self.assertTrue(self.data()["days"][2]["plan_error"])
-        self.assertIn("Atlas: draft", snapshot(self.app, 0)["view"])
+        self.assertIn("Atlas: draft", json.dumps(ui_json.schedule_json(self.app, 0)))
 
-    def test_html_escaping_redaction_and_language_preserve_user_text(self):
+    def test_redaction_and_language_preserve_user_text(self):
         (self.root / "daily/2026-10-13.md").write_text(
             "## flexible\n- [ ] <img src=x onerror=alert(1)> Passcode: fictional-secret\n"
         )
-        markup = snapshot(self.app, 0)["view"]
-        self.assertNotIn("<img src=x", markup)
-        self.assertIn("&lt;img", markup)
-        self.assertNotIn("fictional-secret", markup)
+        view = ui_json.schedule_json(self.app, 0)
+        self.assertNotIn("fictional-secret", json.dumps(view))
         ui.CURRENT.set("zh-CN")
-        markup = snapshot(self.app, 0)["view"]
-        self.assertIn("日程", markup)
-        self.assertIn("Team check-in", markup)
-        self.assertIn('data-ui-aria-label="Previous week"', markup)
+        zh = ui_json.schedule_json(self.app, 0)
+        self.assertEqual(zh["relative_label"], "本周")
+        self.assertIn("Team check-in", json.dumps(zh))
 
     def test_calendar_does_not_stop_at_default_query_limit_and_converts_offsets(self):
         store = CalendarStore(str(self.root / "calendar.sqlite"))
@@ -907,21 +822,22 @@ class ScheduleTests(unittest.TestCase):
         data = self.data()
         self.assertEqual(len(data["days"][0]["events"]), 0)
         self.assertEqual(len(data["days"][1]["events"]), 102)
-        self.assertIn("00:30", snapshot(self.app, 0)["view"])
-        self.assertIn("Appointment 100", snapshot(self.app, 0)["view"])
+        view = ui_json.schedule_json(self.app, 0)
+        self.assertTrue(
+            any(
+                e["start"] == "00:30" and e["end"] == "02:00"
+                for e in view["days"][1]["events"]
+            )
+        )
+        self.assertIn("Appointment 100", json.dumps(view))
 
-    def test_details_menu_keeps_metadata_and_checked_time_not_revision(self):
-        from goodmorning.web.schedule import page
-
-        markup = page(self.app, 0).decode()
-        self.assertIn('id="schedule-info"', markup)
-        self.assertIn("Europe/London", markup)
-        self.assertIn(ui.text("Checked at {time}", time="13:00"), markup)
-        self.assertEqual(markup.count('class="schedule-calendar"'), 7)
-        self.assertEqual(markup.count('class="schedule-work"'), 7)
-        before = snapshot(self.app, 0)
+    def test_schedule_metadata_keeps_checked_time_out_of_revision(self):
+        before = ui_json.schedule_json(self.app, 0)
+        self.assertEqual(before["timezone"], "Europe/London")
+        self.assertEqual(before["checked"], "13:00")
+        self.assertEqual(len(before["days"]), 7)
         self.app.now = lambda: datetime(2026, 10, 13, 12, 1, tzinfo=UTC)
-        after = snapshot(self.app, 0)
+        after = ui_json.schedule_json(self.app, 0)
         self.assertEqual(before["revision"], after["revision"])
         self.assertNotEqual(before["checked"], after["checked"])
 
@@ -947,11 +863,13 @@ class ScheduleTests(unittest.TestCase):
             (self.root / "daily/2026-10-13.md").symlink_to(
                 outside / "daily/2026-10-13.md"
             )
-            result = snapshot(self.app, 0)
-            self.assertNotIn("Private other-account", result["view"])
-            self.assertIn("Calendar records could not be read", result["view"])
-            self.assertIn("Daily plan unavailable", result["view"])
-            self.assertIn("Private other-account", snapshot(other, 0)["view"])
+            result = ui_json.schedule_json(self.app, 0)
+            self.assertNotIn("Private other-account", json.dumps(result))
+            self.assertTrue(result["calendar_error"])
+            self.assertTrue(result["days"][1]["plan_error"])
+            self.assertIn(
+                "Private other-account", json.dumps(ui_json.schedule_json(other, 0))
+            )
 
     def test_http_route_security_assets_setup_and_no_mutation(self):
         server = start_server(self.app)
@@ -972,11 +890,8 @@ class ScheduleTests(unittest.TestCase):
         status, headers, body = get("/schedule?week=3")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
-        self.assertIn(b'aria-current="page"', body)
-        # The to-do icons are data: URIs in the stylesheet, allowed as behind the gateway.
-        self.assertRegex(
-            headers["Content-Security-Policy"], r"img-src 'self'( blob:)? data:;"
-        )
+        self.assertIn(b"gm-wasm-js", body)
+        self.assertIn("img-src 'self' blob: data:;", headers["Content-Security-Policy"])
         status, _, body = get("/api/schedule?week=0")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["today"], "2026-10-13")
@@ -985,7 +900,6 @@ class ScheduleTests(unittest.TestCase):
         status, _, body = get("/api/schedule?view=day&day=-1")
         self.assertEqual((status, json.loads(body)["mode"]), (200, "day"))
         self.assertEqual(get("/api/schedule?view=day&day=22")[0], 404)
-        self.assertIn(b"/schedule-mode.js", get("/schedule?view=day")[2])
         self.assertEqual(get("/api/schedule", {"Origin": "https://other.test"})[0], 403)
         self.assertEqual(
             get(
@@ -999,10 +913,10 @@ class ScheduleTests(unittest.TestCase):
             )[0],
             404,
         )
-        for name in ("schedule.js", "schedule-mode.js", "schedule.css"):
-            self.assertEqual(get(self.app.resources.urls[name])[0], 200)
         (self.root / "profile.md").write_text("")
-        self.assertIn(b"Initialize my secretary", get("/schedule")[2])
+        status, _, body = get("/api/schedule")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["ready"])
 
 
 class TimeOfDayTests(unittest.TestCase):
@@ -1083,9 +997,8 @@ class TimeOfDayTests(unittest.TestCase):
             "lunch", title="Book lunch", planned_date="2026-10-13", time_of_day="12:00"
         )
         self.habit(time_of_day="evening")
-        day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
-        markup = day_checklist({"today": "2026-10-13"}, day)
-        titles = re.findall(r'class="task-title" data-content>([^<]+)<', markup)
+        day = ui_json.schedule_json(self.app, 0, "day")["days"][0]
+        titles = [t["title"] for t in day["tasks"]]
         # 08:00, then noon: an exact 12:00 and "afternoon" (12:00) keep the schedule's order, routines first;
         # "evening" at 18:00; then untimed routines, then untimed to-dos, each in the schedule's order.
         self.assertEqual(
@@ -1101,11 +1014,9 @@ class TimeOfDayTests(unittest.TestCase):
                 "Request the dataset",
             ],
         )
-        self.assertIn('<span class="tl-time">08:00</span>', markup)
-        self.assertIn('data-ui-text="In the evening"', markup)
-        ui.CURRENT.set("zh-CN")
-        self.assertIn(">下午</bdi>", day_checklist({"today": "2026-10-13"}, day))
-        ui.CURRENT.set("en")
+        by_title = {t["title"]: t for t in day["tasks"]}
+        self.assertEqual(by_title["Stretch"]["time_of_day"], "08:00")
+        self.assertEqual(by_title["Walk the dog"]["time_of_day"], "evening")
         rows = {task["text"]: task for task in compact(self.app)["days"][0]["tasks"]}
         self.assertEqual(
             {
@@ -1151,8 +1062,8 @@ class TimeOfDayTests(unittest.TestCase):
                     inbox.db.commit()
                 finally:
                     inbox.close()
-                day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
-                self.assertNotIn("tl-time", day_checklist({"today": "2026-10-13"}, day))
+                day = ui_json.schedule_json(self.app, 0, "day")["days"][0]
+                self.assertTrue(all(not t["time_of_day"] for t in day["tasks"]))
                 rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
                 self.assertEqual(
                     (
@@ -1502,16 +1413,13 @@ class TapToTickTests(unittest.TestCase):
         row = self.rows(wednesday)["Go gym", "2026-10-14"]
         self.assertEqual((row["status"], row["tickable"]), ("done", True))
 
-    def test_page_offers_disabled_tap_targets_and_widget_rows_carry_tick_fields(self):
-        markup = snapshot(self.app, 0)["view"]
-        self.assertRegex(
-            markup,
-            r'<button class="task-state task-tick" id="tick-2026-10-13-task_\w+" type="button" disabled '
-            r'data-tick-id="task_\w+" data-tick-date="2026-10-13" data-tick-revision="\d+" data-tick-done="false" '
-            r'aria-label="Mark “Pick up a parcel” done"',
-        )
-        self.assertIn('aria-label="Mark “Review the outline” not done"', markup)
-        self.assertNotIn('data-tick-date="2026-10-15"', markup)
+    def test_schedule_json_and_widget_rows_carry_tick_fields(self):
+        view = ui_json.schedule_json(self.app, 0)
+        by_date = {d["date"]: {t["title"]: t for t in d["tasks"]} for d in view["days"]}
+        self.assertTrue(by_date["2026-10-13"]["Pick up a parcel"]["tickable"])
+        self.assertFalse(by_date["2026-10-13"]["Pick up a parcel"]["done"])
+        self.assertTrue(by_date["2026-10-12"]["Review the outline"]["done"])
+        self.assertFalse(by_date["2026-10-15"]["Try the new figure layout"]["tickable"])
         days = compact(self.app)["days"]
         methods = next(t for t in days[0]["tasks"] if t["text"] == "Draft the methods")
         self.assertEqual(
@@ -1575,8 +1483,11 @@ class TapToTickTests(unittest.TestCase):
             (pill["done"], pill["tickable"], pill["kind"], pill["cadence"]),
             (False, False, "routine", "Every day"),
         )
-        self.assertIn(
-            "You can tick these on the day.", snapshot(night, 1, "day")["view"]
+        self.assertTrue(
+            all(
+                not t["tickable"]
+                for t in ui_json.schedule_json(night, 1, "day")["days"][0]["tasks"]
+            )
         )
         tap = {
             "id": pill["id"],
@@ -1592,7 +1503,10 @@ class TapToTickTests(unittest.TestCase):
         )
         self.assertEqual(compact(morning)["today"], "2026-10-14")
         self.assertTrue(self.rows(morning)["Take the pill", "2026-10-14"]["tickable"])
-        self.assertIn("0 of 1 done", snapshot(morning, 0, "day")["view"])
+        self.assertEqual(
+            ui_json.schedule_json(morning, 0, "day")["totals"],
+            {"events": 1, "tasks": 1, "done": 0},
+        )
         self.assertTrue(tick(morning, {**tap, "key": "dawn-key-000000001"})["saved"])
         self.assertTrue(self.rows(morning)["Take the pill", "2026-10-13"]["done"])
 

@@ -236,18 +236,30 @@ class CelebrationTests(unittest.TestCase):
             json.loads((self.root / "celebrations.json").read_text()),
             {"tasks": {"100": DAY}},
         )
+        from goodmorning.web import ui_json
+
+        en_block = ui_json._celebration_block(block)
         self.assertEqual(
-            visible(native.render_block(block, {})),
-            "Happy birthday! 🎂 100 days of GoodMorning! 🌱 Your very first briefing was on July 18, 2026, 100 days ago today. "
-            "100 tasks done! ✨ You’ve ticked off 100 tasks in GoodMorning so far. "
-            + wish
-            + " — Mochi",
+            [(item["headline"], item["line"]) for item in en_block["items"]],
+            [
+                ("Happy birthday! 🎂", ""),
+                (
+                    "100 days of GoodMorning! 🌱",
+                    "Your very first briefing was on July 18, 2026, 100 days ago today.",
+                ),
+                (
+                    "100 tasks done! ✨",
+                    "You’ve ticked off 100 tasks in GoodMorning so far.",
+                ),
+            ],
         )
+        self.assertEqual((en_block["wish"], en_block["signer"]), (wish, "Mochi"))
         token = ui.CURRENT.set("zh-CN")
         try:
-            self.assertIn(
+            zh_block = ui_json._celebration_block(block)
+            self.assertEqual(
+                zh_block["items"][1]["line"],
                 "你的第一份简报是 2026年7月18日，到今天正好 100 天。",
-                visible(native.render_block(block, {})),
             )
             rows = app_briefings.document(
                 {"greeting": "", "opening": "", "sections": [["celebration", [block]]]},

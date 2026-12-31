@@ -11,7 +11,7 @@ from unittest.mock import patch
 from support import TEMP_ROOT, FakeChamber, GatewayFixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from goodmorning.web.activity import panel, snapshot
+from goodmorning.web.activity import snapshot
 
 
 class SnapshotTests(unittest.TestCase):
@@ -137,21 +137,6 @@ class SnapshotTests(unittest.TestCase):
             # Stopped preflight -> idle even for today.
             item.update(date="2026-12-29", state="stopped", created=time.time())
             self.assertEqual(snapshot(app, "job", item["id"])["state"], "idle")
-
-    def test_panel_injects_activity_controls_once(self):
-        source = "<html><head></head><body><header>Desk</header></body></html>"
-        rendered = panel(
-            source, ["gm.example.test", "gn.example.test", "sec.example.test"]
-        )
-        self.assertEqual(panel(rendered, ["gm.example.test"]), rendered)
-        self.assertIn('id="account-activity" hidden', rendered)
-        self.assertIn("/activity.js", rendered)
-        self.assertIn('id="activity-window"', rendered)
-        self.assertIn('id="activity-minimize" type="button"', rendered)
-        self.assertIn('id="activity-restore" type="button" hidden', rendered)
-        self.assertIn('aria-controls="activity-window"', rendered)
-        self.assertIn('<template id="activity-desk-art">', rendered)
-        self.assertIn("/icons/gen-activity-desk.png", rendered)
 
     def test_snapshot_uses_short_3s_timeout_for_engine_polls(self):
         seen_timeouts = []

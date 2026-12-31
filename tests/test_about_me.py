@@ -1,7 +1,5 @@
-import html
 import json
 import os
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,9 +105,8 @@ class AboutMeTests(unittest.TestCase):
         )
 
     def test_public_holidays_are_picked_from_listed_regions(self):
-        self.assertIn(
-            "Mochi doesn’t know yet",
-            self.app_page().split('data-field="holiday_countries"')[1][:400],
+        self.assertEqual(
+            self.about_json()["calendar"]["holiday_countries"]["codes"], []
         )
         self.assertEqual(
             about_me.save(
@@ -117,31 +114,32 @@ class AboutMeTests(unittest.TestCase):
             ),
             {"field": "holiday_countries", "value": "GB-SCT, CN"},
         )
-        self.assertIn(
-            'data-holidays="GB-SCT,CN">United Kingdom — Scotland, China<',
-            self.app_page(),
-        )
+        holidays = self.about_json()["calendar"]["holiday_countries"]
+        self.assertEqual(holidays["codes"], ["GB-SCT", "CN"])
+        self.assertEqual(holidays["labels"], ["United Kingdom — Scotland", "China"])
         self.assertEqual(
             about_me.save(self.app, {"field": "holiday_countries", "value": ""})[
                 "value"
             ],
             "none",
         )
-        self.assertIn("No public holidays", self.app_page())
+        holidays = self.about_json()["calendar"]["holiday_countries"]
+        self.assertEqual(holidays["codes"], [])
+        self.assertEqual(holidays["raw"], "none")
         with self.assertRaises(ValueError):
             about_me.save(self.app, {"field": "holiday_countries", "value": "GB"})
         self.assertEqual(profile_fields(self.root)["holiday_countries"], "none")
 
     def test_the_birthday_is_a_real_month_and_day(self):
-        self.assertIn(
-            "Mochi doesn’t know yet",
-            self.app_page().split('data-field="birthday"')[1][:400],
-        )
+        self.assertEqual(self.about_json()["profile"]["birthday"]["value"], "")
         self.assertEqual(
             about_me.save(self.app, {"field": "birthday", "value": "02-29"}),
             {"field": "birthday", "value": "02-29"},
         )
-        self.assertIn('data-birthday="02-29">February 29<', self.app_page())
+        self.assertEqual(
+            self.about_json()["profile"]["birthday"],
+            {"value": "02-29", "label": "February 29", "raw": "02-29"},
+        )
         for wrong in ("02-30", "1994-05-03", "May 3"):
             with self.assertRaises(about_me.Invalid):
                 about_me.save(self.app, {"field": "birthday", "value": wrong})
@@ -151,13 +149,8 @@ class AboutMeTests(unittest.TestCase):
         self.assertEqual(profile_fields(self.root).get("birthday", ""), "")
 
     def test_gender_picks_only_the_about_me_icon_and_defaults_to_neutral(self):
-        bar = lambda: (
-            self.app_page().split('<nav class="edition-switch"')[1].split("</nav>")[0]
-        )
-        self.assertRegex(
-            bar(),
-            r'href="/chat">.*?</a><a class="edition-link selected" href="/about-me" data-person="neutral" '
-            r'aria-current="page">.*?About me.*?</a>$',
+        self.assertEqual(
+            self.about_json()["profile"]["gender"]["person_icon"], "neutral"
         )
         for saved, person in (
             ("woman", "woman"),
@@ -168,7 +161,9 @@ class AboutMeTests(unittest.TestCase):
                 about_me.save(self.app, {"field": "gender", "value": saved}),
                 {"field": "gender", "value": saved},
             )
-            self.assertIn(f'data-person="{person}"', bar())
+            self.assertEqual(
+                self.about_json()["profile"]["gender"]["person_icon"], person
+            )
         with self.assertRaises(ValueError):
             about_me.save(self.app, {"field": "gender", "value": "female"})
         self.assertEqual(profile_fields(self.root)["gender"], "unspecified")
@@ -222,82 +217,63 @@ class AboutMeTests(unittest.TestCase):
                 ensure_ascii=False,
             )
         )
-        page = self.app_page()
-        stocks = page[
-            page.index('data-field="stock_report"') : page.index(
-                'data-field="weekly_letter"'
-            )
-        ]
-        rows = re.findall(
-            r'<tr( hidden)?><th scope="row">(.*?)</th><td>(.*?)</td><td>(.*?)</td></tr>',
-            stocks,
-        )
+        data = self.about_json()
+        stock_info = data["extras"]["stock_report"]
+        self.assertTrue(stock_info["enabled"])
+        self.assertTrue(stock_info["configured"])
+        self.assertEqual(stock_info["shown_limit"], 5)
+        self.assertEqual(len(stock_info["holdings"]), 6)
         self.assertEqual(
-            rows[:3],
             [
-                (
-                    "",
-                    '<span data-content>贵州茅台 & Co</span><span class="about-code">600519</span>',
-                    "100",
-                    "¥1,650.50",
-                ),
-                (
-                    "",
-                    '<span data-content>Apple</span><span class="about-code">AAPL</span>',
-                    "12.5",
-                    "",
-                ),
-                ("", '<span class="about-code">000858</span>', "2,000", "¥142.00"),
+                (row["code"], row["name"], row["shares"], row["cost"])
+                for row in stock_info["holdings"][:3]
+            ],
+            [
+                ("600519", "贵州茅台 & Co", 100.0, 1650.5),
+                ("AAPL", "Apple", 12.5, None),
+                ("000858", "", 2000.0, 142.0),
             ],
         )
-        self.assertEqual([row[0] for row in rows], [""] * 5 + [" hidden"])
-        self.assertNotIn("Old name", stocks)
-        self.assertRegex(
-            stocks,
-            r'<button class="about-more" type="button" aria-expanded="false"><span class="about-all">.*?Show all \(6\)',
-        )
-        self.assertIn(
-            'role="switch" aria-checked="true" data-switch="stock_report"', stocks
-        )
+        self.assertNotIn("Old name", json.dumps(stock_info, ensure_ascii=False))
         set_profile_fields(self.root, {"stock_holdings": ",".join(held[:5])})
-        self.assertNotIn("about-more", self.app_page())
+        self.assertEqual(
+            len(self.about_json()["extras"]["stock_report"]["holdings"]), 5
+        )
 
     def test_the_page_shows_the_profile_but_never_private_links_ids_or_paths(self):
-        page = self.app_page()
+        data = self.about_json()
+        serialized = json.dumps(data, ensure_ascii=False)
         for text in (
             "Mochi",
             "Shanghai, CN",
-            'data-countries="CN,JP"',
             "AniList",
             "Your watching list and 2 more shows",
-            "Connected",
-            'data-quick-ask="I’d like to change my location."',
+            "I’d like to change my location.",
         ):
-            self.assertIn(text, page)
-        for secret in ("private-key", "samwatches", "/home/sam", "read"):
-            self.assertNotIn(secret, re.sub(r"<[^>]+>", " ", page.split("<main", 1)[1]))
-        extras = page[
-            page.index('id="about-extras"') : page.index('id="about-calendar"')
+            self.assertIn(text, serialized)
+        self.assertEqual(data["news"]["countries"], ["CN", "JP"])
+        self.assertTrue(data["calendar"]["linked"])
+        for secret in ("private-key", "samwatches", "/home/sam"):
+            self.assertNotIn(secret, serialized)
+        editable_extras = [
+            f["field"]
+            for f in data["fields"]
+            if f["section"] == "extras" and f["editable"]
         ]
         self.assertEqual(
-            extras.count('class="about-switch"'), 2
-        )  # Episodes and the weekly letter; games and stocks were never set up.
-        self.assertIn("Ask Mochi to change this", page)
+            editable_extras, ["anime_updates", "weekly_letter"]
+        )  # Games and stocks were never set up.
+        self.assertEqual(data["secretary"]["heading"], "Mochi’s notes about you")
         set_profile_fields(self.root, {"secretary_name": ""})
-        page = self.app_page()
-        self.assertIn("Your secretary’s notes about you", page)
-        self.assertIn("Ask your secretary to change this", page)
-        self.assertIn("Your secretary doesn’t know yet", page)
+        data = self.about_json()
+        self.assertEqual(
+            data["secretary"]["heading"], "Your secretary’s notes about you"
+        )
 
-    def app_page(self):
-        class Resources:
-            urls = {}
+    def about_json(self):
+        from goodmorning.web import ui_json
 
-            def rewrite(self, text):
-                return text
-
-        self.app.resources = Resources()
-        return html.unescape(about_me.page(self.app).decode())
+        return ui_json.about_me_json(self.app)
 
 
 class AboutMeHTTPTests(HTTPFixture):

@@ -10,6 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from support import (
+    GM,
     TEMP_ROOT,
     FakeChamber,
     HTTPFixture,
@@ -18,7 +19,6 @@ from support import (
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from test_briefing_web import GM
 
 from goodmorning.briefings.briefing_day import briefing_day
 from goodmorning.web.briefing_server import BrowserApp, Chamber, serve_live
@@ -164,63 +164,43 @@ class LiveTests(unittest.TestCase):
             (2, "running", []),
         )
 
-    def test_mobile_section_picker_is_inert_markup_and_does_not_change_records(self):
+    def test_edition_json_is_read_only_and_does_not_change_records(self):
+        from goodmorning.web import ui_json
+
         (self.root / "daily/2026-10-10.gm.json").write_text(GM)
         before = {
             path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()
         }
-        page = self.app.page("2026-10-10", "gm", False).decode()
-        self.assertIn('id="mobile-sections" type="button" hidden', page)
-        self.assertIn(
-            'id="mobile-section-dialog" aria-labelledby="mobile-section-heading"', page
-        )
-        # Phones jump with the picker; there is no Jump-to row (#372).
-        self.assertNotIn("briefing-section-nav", page)
-        self.assertIn('id="section-1"', page)
+        edition = ui_json.edition_json(self.app, "2026-10-10", "gm")
+        self.assertEqual(edition["sections"][0]["id"], "section-1")
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_offline_copy_is_the_latest_saved_edition_without_tokens_or_controls(self):
         import os
-        import re
         from unittest.mock import patch
 
+        from goodmorning.web import ui_json
+
         with self.assertRaises(ValueError):
-            self.app.offline_page(
-                "gm"
+            ui_json.offline_json(
+                self.app, "gm"
             )  # Nothing saved this week: devices drop their copy.
         older = self.root / "daily/2026-10-08.gm.json"
         older.write_text(GM)
         # Saved after midnight, before the account's day ends at 04:00: still that day's edition.
         os.utime(older, (0, datetime(2026, 10, 9, 0, 5, tzinfo=UTC).timestamp()))
-        page = self.app.offline_page("gm").decode()
-        self.assertIn('data-edition="gm"', page)
-        self.assertIn('data-day="2026-10-08" data-zone="Europe/London"', page)
-        self.assertIn(
-            "01:05", page
+        payload = ui_json.offline_json(self.app, "gm")
+        self.assertEqual(payload["kind"], "gm")
+        self.assertEqual(payload["date"], "2026-10-08")
+        self.assertEqual(payload["timezone"], "Europe/London")
+        self.assertEqual(
+            payload["saved_time"], "01:05"
         )  # The saved time in the account's timezone (London, BST).
-        for line in (
-            "offline-today",
-            "offline-earlier",
-            "unreachable-today",
-            "unreachable-earlier",
-        ):
-            self.assertIn(f'class="{line}"', page)
-        self.assertNotIn(self.app.csrf, page)
-        for control in (
-            "csrf",
-            "<form",
-            'id="sign-out"',
-            'id="generate"',
-            "quick-chat",
-            "week-picker",
-            "srcset=",
-        ):
-            self.assertNotIn(control, page)
-        # Every file it names is a shared fingerprinted asset or a briefing link the device opens offline.
-        for path in re.findall(r'(?:href|src)="(/[^"]*)"', page):
-            self.assertTrue(path.startswith("/assets/") or path in ("/gm", "/gn"), path)
+        serialized = json.dumps(payload)
+        self.assertNotIn(self.app.csrf, serialized)
+        self.assertNotIn("csrf", serialized)
         (self.root / "daily/2026-10-10.gm.json").write_text(GM)
-        self.assertIn('data-day="2026-10-10"', self.app.offline_page("gm").decode())
+        self.assertEqual(ui_json.offline_json(self.app, "gm")["date"], "2026-10-10")
         # While a regenerated edition awaits its check, devices keep the copy they have.
         self.app.preflight = True
         self.app.jobs["2026-10-10.gm"] = {
@@ -230,13 +210,7 @@ class LiveTests(unittest.TestCase):
             "state": "running",
         }
         with patch.object(self.app, "status", return_value={"state": "running"}):
-            self.assertIsNone(self.app.offline_page("gm"))
-
-    def test_new_conversation_action_follows_the_preserved_history(self):
-        page = self.app.chat_page().decode()
-        self.assertLess(
-            page.index('id="conversation-history"'), page.index('id="new-conversation"')
-        )
+            self.assertIsNone(ui_json.offline_json(self.app, "gm"))
 
     def test_failed_preflight_returns_durable_stopped_receipt_without_dispatch(self):
         from unittest.mock import patch
@@ -484,18 +458,19 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(restored.status(job)["permissions"], [])
 
     def test_seven_days_and_missing_archive_do_not_generate(self):
+        from goodmorning.web import ui_json
+
         self.assertEqual(
             self.app.dates(), [f"2026-10-{i:02}" for i in range(10, 3, -1)]
         )
-        page = self.app.page("2026-10-04", "gn", True).decode()
-        self.assertIn('class="waiting-room"', page)
-        self.assertNotIn('class="generation-desk"', page)
-        self.assertNotIn('id="generate"', page)
-        self.assertIn("&quot;pinned&quot;: true", page)
+        edition = ui_json.edition_json(self.app, "2026-10-04", "gn")
+        self.assertTrue(edition["missing"])
+        self.assertFalse(edition["can_generate"])
+        self.assertNotEqual(edition["date"], edition["today"])
         with self.assertRaises(ValueError):
             self.app.start("2026-10-09", "gm")
         with self.assertRaises(ValueError):
-            self.app.page("2026-10-03", "gm", True)
+            ui_json.edition_json(self.app, "2026-10-03", "gm")
         self.assertEqual(self.chamber.calls, [])
 
     def test_widget_weather_rows_use_the_frame_headlines(self):
@@ -606,14 +581,17 @@ class LiveTests(unittest.TestCase):
         self.assertEqual([row["side"] for row in rows["must-do"]], ["○", "✓"])
         self.assertTrue(evening["sections"][1]["title"].startswith("News — 2026-10-09"))
 
-    def test_missing_today_has_generation_layout(self):
-        page = self.app.page("2026-10-10", "gm", False).decode()
-        self.assertIn('id="generate"', page)
-        self.assertIn('class="generation-desk"', page)
-        self.assertIn('id="agent-questions"', page)
-        self.assertIn("generation-progress", page)
+    def test_missing_today_has_generation_state(self):
+        from goodmorning.web import ui_json
+
+        edition = ui_json.edition_json(self.app, "2026-10-10", "gm")
+        self.assertTrue(edition["missing"])
+        self.assertEqual(edition["date"], edition["today"])
+        self.assertTrue(edition["can_generate"])
 
     def test_incomplete_setup_replaces_generation_without_model_or_record_changes(self):
+        from goodmorning.web import ui_json
+
         for profile in (
             "",
             "timezone: Europe/London\n",
@@ -622,63 +600,64 @@ class LiveTests(unittest.TestCase):
             (self.root / "profile.md").write_text(profile)
             before = set(self.root.rglob("*"))
             for kind in ("gm", "gn"):
-                page = self.app.page("2026-10-10", kind, False).decode()
-                self.assertIn('id="initialize"', page)
-                self.assertIn('href="/chat?mode=initialize"', page)
-                self.assertNotIn('id="generate"', page)
+                boot = ui_json.bootstrap_json(self.app, kind)
+                self.assertFalse(boot["initialized"])
+                self.assertEqual(boot["default_mode"], "initialize")
                 with self.assertRaisesRegex(ValueError, "Initialize"):
                     self.app.start("2026-10-10", kind)
             self.assertEqual(before, set(self.root.rglob("*")))
             self.assertEqual(self.chamber.calls, [])
 
     def test_today_marker_is_unique_and_independent_of_archive_selection(self):
+        from goodmorning.web import ui_json
+
         for selected, kind in [("2026-10-10", "gm"), ("2026-10-07", "gn")]:
-            week = self.app.week(selected, kind)
-            self.assertEqual(week.count('class="today-marker"'), 1)
-            self.assertIn(f'href="/{kind}"', week)
-        self.assertIn('<span class="today-marker">Today</span>', week)
-        self.assertIn('data-ui-date="2026-10-10">Sat, Oct 10', week)
+            week = ui_json._week_days(self.app, selected, kind)
+            self.assertEqual(sum(1 for d in week if d["is_today"]), 1)
+            today_item = next(d for d in week if d["is_today"])
+            self.assertEqual(today_item["href"], f"/{kind}")
+            self.assertEqual(today_item["date"], "2026-10-10")
         self.app.now = lambda: datetime(2026, 10, 11, 3, 0, tzinfo=UTC)
-        self.assertIn(
-            '<span class="today-marker">Today</span><span data-ui-date="2026-10-11">Sun, Oct 11</span>',
-            self.app.week("2026-10-10", "gm"),
-        )
+        week = ui_json._week_days(self.app, "2026-10-10", "gm")
+        today_item = next(d for d in week if d["is_today"])
+        self.assertEqual(today_item["date"], "2026-10-11")
 
     def test_rollover_changes_current_day_but_keeps_selected_archive(self):
+        from goodmorning.web import ui_json
+
         (self.root / "daily/2026-10-10.gm.json").write_text(GM)
         self.app.now = lambda: datetime(2026, 10, 11, 2, 59, 59, tzinfo=UTC)
         self.assertEqual(self.app.today(), "2026-10-10")
         self.app.now = lambda: datetime(2026, 10, 11, 3, 0, 0, tzinfo=UTC)
         self.assertEqual(self.app.today(), "2026-10-11")
-        self.assertIn(
-            'id="generate"', self.app.page(self.app.today(), "gm", False).decode()
-        )
-        self.assertIn("<article", self.app.page("2026-10-10", "gm", True).decode())
+        today_ed = ui_json.edition_json(self.app, self.app.today(), "gm")
+        self.assertTrue(today_ed["missing"])
+        self.assertTrue(today_ed["can_generate"])
+        archive = ui_json.edition_json(self.app, "2026-10-10", "gm")
+        self.assertFalse(archive["missing"])
+        self.assertEqual(archive["greeting"], "Good morning")
 
-    def test_saved_archive_source_unchanged_and_assets_are_absolute(self):
+    def test_saved_archive_source_unchanged(self):
+        from goodmorning.web import ui_json
+
         source = self.root / "daily/2026-10-10.gm.json"
         source.write_text(GM)
-        page = self.app.page("2026-10-10", "gm", True).decode()
+        edition = ui_json.edition_json(self.app, "2026-10-10", "gm")
         self.assertEqual(source.read_text(), GM)
-        self.assertIn('href="' + self.app.resources.urls["briefing.css"] + '"', page)
-        self.assertIn('href="/d/2026-10-10/gn"', page)
-        self.assertNotIn('class="briefing-tools"', page)
-        self.assertRegex(page, r"<h1\b[^>]*>Good morning</h1>")
+        self.assertEqual(edition["greeting"], "Good morning")
 
-    def test_missing_past_day_points_to_its_schedule_day(self):
+    def test_missing_past_day_shows_week_day_flags(self):
+        from goodmorning.web import ui_json
+
         (self.root / "daily/2026-10-10.gm.json").write_text(GM)
         self.app.now = lambda: datetime(2026, 10, 11, 12, tzinfo=UTC)
-        page = self.app.page("2026-10-09", "gm", True).decode()
-        self.assertIn('href="/schedule?view=day&amp;day=-2"', page)
-        self.assertNotIn('id="generate"', page)
-        self.assertRegex(
-            page, r'<a href="/d/2026-10-09/gm" class="is-missing" aria-current="date">'
-        )
-        self.assertRegex(page, r'<a href="/d/2026-10-10/gm">')
-        # Only the missing day is labelled; saved days carry no note.
-        week = page.split('class="week-picker"', 1)[1].split("</nav>", 1)[0]
-        self.assertEqual(week.count("<small>"), week.count('class="is-missing"'))
-        self.assertNotIn("Saved", week)
+        edition = ui_json.edition_json(self.app, "2026-10-09", "gm")
+        self.assertTrue(edition["missing"])
+        self.assertFalse(edition["can_generate"])
+        by_date = {d["date"]: d for d in edition["week_days"]}
+        self.assertFalse(by_date["2026-10-09"]["ready"])
+        self.assertTrue(by_date["2026-10-09"]["selected"])
+        self.assertTrue(by_date["2026-10-10"]["ready"])
 
     def test_duplicate_clicks_share_session_and_user_default(self):
         job = self.start()
@@ -699,13 +678,13 @@ class LiveTests(unittest.TestCase):
         )
 
     def test_unprepared_page_hides_sections_and_preview_returns_plan_chips(self):
-        """Before section 1 is ready, the initial page renders no placeholder sections; preview returns real plan chips (#445)."""
+        """Before section 1 is ready, preview returns real plan chips without completed sections (#445)."""
         from goodmorning.briefings.briefing_stream import publish
+        from goodmorning.web import ui_json
 
-        page = self.app.page("2026-10-10", "gm", False).decode()
-        self.assertIn('class="plan-chips"', page)
-        self.assertNotIn('class="briefing-section', page)
-        self.assertNotIn('data-pending="true"', page)
+        edition = ui_json.edition_json(self.app, "2026-10-10", "gm")
+        self.assertTrue(edition["missing"])
+        self.assertEqual(edition.get("sections", []), [])
         job = self.start()
         plan = [["weather", "Weather"], ["news", "Yesterday’s news"]]
         publish(
@@ -714,16 +693,15 @@ class LiveTests(unittest.TestCase):
             {"v": 1, "greeting": "Morning.", "opening": "Opening.", "sections": []},
             plan,
         )
-        first = self.app.preview(job, after=-1)
+        first = ui_json.preview_json(self.app, job, after=-1)
         self.assertIn("sections", first)
-        self.assertIn("chips", first)
-        self.assertIn('data-section="section-1"', first["chips"])
-        self.assertIn('data-section="section-2"', first["chips"])
+        self.assertEqual(
+            [item["id"] for item in first["plan"]], ["section-1", "section-2"]
+        )
         self.assertEqual(first["resolved"], 0)
         self.assertEqual(first["changes"], [])
-        later = self.app.preview(job, after=0)
+        later = ui_json.preview_json(self.app, job, after=0)
         self.assertNotIn("sections", later)
-        self.assertNotIn("chips", later)
 
     def test_question_and_permission_pause_progress_and_reply_to_owned_session(self):
         job = self.start()
@@ -899,10 +877,7 @@ class HTTPTests(HTTPFixture):
         )
         self.assertEqual(self.request("/api/jobs/" + job)["forms"], [])
 
-    def test_query_validation_and_letters_return_to(self):
-        from urllib.parse import urlencode
-        from urllib.request import HTTPRedirectHandler, Request, build_opener
-
+    def test_query_validation_and_json_preference_posts(self):
         # Missing or empty ids on /api/chat-uploads-check returns 400.
         for path in ("/api/chat-uploads-check", "/api/chat-uploads-check?ids="):
             with self.assertRaises(HTTPError) as error:
@@ -921,107 +896,31 @@ class HTTPTests(HTTPFixture):
             self.assertEqual(error.exception.code, 400)
             error.exception.close()
 
-        # Form POSTs to /api/language and /api/color-schemes preserve /letters and /letters/YYYY-MM-DD return_to.
-        class NoRedirect(HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None
-
-        opener = build_opener(NoRedirect)
-        origin = self.address
-        for path, payload, target, expected in (
-            (
-                "/api/language",
-                {"csrf": self.csrf, "language": "en", "return_to": "/letters"},
-                "/letters",
-                "/letters",
-            ),
-            (
-                "/api/language",
-                {
-                    "csrf": self.csrf,
-                    "language": "en",
-                    "return_to": "/letters/2026-10-19",
-                },
-                "/letters/2026-10-19",
-                "/letters/2026-10-19",
-            ),
-            (
-                "/api/color-schemes",
-                {
-                    "csrf": self.csrf,
-                    "day": "morning-sky",
-                    "night": "starry",
-                    "return_to": "/letters/2026-10-19",
-                },
-                "/letters/2026-10-19",
-                "/letters/2026-10-19",
-            ),
-            (
-                "/api/color-schemes",
-                {
-                    "csrf": self.csrf,
-                    "day": "morning-sky",
-                    "night": "starry",
-                    "return_to": "/letters/evil",
-                },
-                "/letters/evil",
-                "/",
-            ),
-        ):
-            req = Request(
-                origin + path,
-                data=urlencode(payload).encode(),
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Origin": origin,
-                },
-            )
-            with self.assertRaises(HTTPError) as resp:
-                opener.open(req)
-            self.assertEqual(resp.exception.code, 303, (path, target))
-            self.assertEqual(resp.exception.headers["Location"], expected)
-            resp.exception.close()
-
-    def test_gateway_mode_form_post_skips_loopback_origin_and_csrf_check(self):
-        from urllib.parse import urlencode
-        from urllib.request import HTTPRedirectHandler, Request, build_opener
-
-        from support import start_server
-
-        gw_app = BrowserApp(self.root, FakeChamber())
-        gw_server = start_server(
-            gw_app,
-            gateway_key="secret-gateway-key",
-            public_origins=("https://gm.example.test",),
+        # JSON POSTs to /api/language and /api/color-schemes succeed; legacy form-encoded POSTs are rejected on the viewer.
+        self.assertEqual(
+            self.request("/api/language", {"language": "en"})["language"], "en"
         )
-        gw_port = gw_server.server_port
-        self.addCleanup(gw_server.server_close)
-        self.addCleanup(gw_server.shutdown)
+        self.assertEqual(
+            self.request(
+                "/api/color-schemes", {"day": "morning-sky", "night": "starry"}
+            )["day"],
+            "morning-sky",
+        )
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
 
-        class NoRedirect(HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None
-
-        opener = build_opener(NoRedirect)
         req = Request(
-            f"http://127.0.0.1:{gw_port}/api/language",
-            data=urlencode(
-                {
-                    "csrf": "gateway-session-csrf",
-                    "language": "en",
-                    "return_to": "/letters",
-                }
-            ).encode(),
+            self.address + "/api/language",
+            data=urlencode({"csrf": self.csrf, "language": "en"}).encode(),
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Authorization": "Bearer secret-gateway-key",
-                "X-GoodMorning-Origin": "https://gm.example.test",
+                "Origin": self.address,
+                "X-Briefing-CSRF": self.csrf,
             },
         )
         with self.assertRaises(HTTPError) as resp:
-            opener.open(req)
-        self.assertEqual(resp.exception.code, 303)
-        self.assertEqual(resp.exception.headers["Location"], "/letters")
+            urlopen(req)
+        self.assertEqual(resp.exception.code, 400)
         resp.exception.close()
 
     def test_regenerate_and_recover_release_app_lock_during_slow_preflight_and_chamber_calls(

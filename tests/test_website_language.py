@@ -192,23 +192,35 @@ class LanguageTests(unittest.TestCase):
         app = BrowserApp(
             root, FakeChamber(), now=lambda: datetime(2026, 10, 11, 12, tzinfo=UTC)
         )
+        from goodmorning.security.briefing_gateway import account_page
+        from goodmorning.web import ui_json
+
         for value in ("en", "zh-CN"):
             with language(value):
-                page = app.page("2026-10-11", "gm", False).decode()
-                self.assertIn(f'<html lang="{value}"', page)
-                self.assertIn(">Sign in</h1>", page)
-                self.assertIn("<p>Password</p>", page)
-                self.assertIn(">Today</div>", page)
-                self.assertNotIn('class="briefing-tools"', page)
-                self.assertIn(ui.text("Temperature", lang=value), page)
-                self.assertIn(ui.text("Partial", lang=value), page)
-                self.assertIn('data-ui-date="2026-10-11"', page)
+                edition = ui_json.edition_json(app, "2026-10-11", "gm")
+                self.assertEqual(edition["greeting"], "Sign in")
+                self.assertEqual(edition["opening"], "Website language")
+                self.assertEqual(
+                    edition["sections"][0]["blocks"][0]["text"], "Password"
+                )
+                self.assertEqual(edition["sections"][0]["title"], "Notes")
+                self.assertEqual(ui_json.bootstrap_json(app, "gm")["language"], value)
                 self.assertEqual(app.chat_settings()["defaultMode"], "secretary")
+                auth = ui.page(
+                    account_page({"csrf": "tok"}, "Sign in").decode(),
+                    "tok",
+                    "/login",
+                )
+                self.assertIn(f'<html lang="{value}"', auth)
+                self.assertIn(ui.text("Sign in", lang=value), auth)
         self.assertEqual(source.read_bytes(), original)
-        self.assertEqual(len(app.cache.items), 2)
         with language("zh-CN"):
-            page = ui.page(app.chat_page().decode(), "new-csrf", "/chat?id=" + "a" * 32)
-            self.assertIn('name="return_to" value="/chat?id=' + "a" * 32 + '"', page)
+            page = ui.page(
+                account_page({"csrf": "old-csrf"}, "Sign in").decode(),
+                "new-csrf",
+                "/login",
+            )
+            self.assertIn('name="return_to" value="/login"', page)
             self.assertIn('name="csrf" value="new-csrf"', page)
             self.assertEqual(page.count('id="language-form"'), 1)
 

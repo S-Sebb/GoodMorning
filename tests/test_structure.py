@@ -15,7 +15,6 @@ import tempfile
 
 from support import TEMP_ROOT
 
-from goodmorning.briefings import briefing_document as native
 from goodmorning.cli import COMMANDS, main
 from goodmorning.paths import ROOT as PUBLIC_ROOT
 from goodmorning.paths import WEB_ASSETS
@@ -31,40 +30,25 @@ class StructureTests(unittest.TestCase):
             {"goodmorning.py"},
         )
         self.assertEqual(PUBLIC_ROOT, ROOT)
-        self.assertTrue((WEB_ASSETS / "edition.html").is_file())
+        self.assertTrue((WEB_ASSETS / "maintenance.html").is_file())
+        self.assertFalse((WEB_ASSETS / "edition.html").exists())
 
-    def test_page_icons_work_for_setup_waiting_saved_archive_and_chat(self):
+    def test_page_icons_work_for_rune_shell_and_auth_pages(self):
+        from goodmorning.web import rune_app
+
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             root = Path(directory)
             (root / "profile.md").write_text("timezone: UTC\n")
             app = BrowserApp(root)
-            for kind in ("gm", "gn"):
-                for page in (
-                    app.initialization_page(kind),
-                    app.page(app.today(), kind, False),
-                ):
-                    self.assertIn(b"/icons/app-32.png", page)
-                    self.assertNotIn(b'href="icons/', page)
-            (root / "profile.md").write_text(
-                "secretary_language: English\ntimezone: UTC\ncity: London, GB\nnews_country: GB\n"
-            )
-            (root / "daily").mkdir()
-            document = {
-                "v": 1,
-                "greeting": "Hello",
-                "opening": "Synthetic",
-                "sections": [["notes", [["p", "Example"]]]],
-            }
-            for kind in ("gm", "gn"):
-                self.assertIn(b"/icons/app-32.png", app.page(app.today(), kind, False))
-                (root / "daily" / f"{app.today()}.{kind}.json").write_text(
-                    native.encode(document)
+            for route in ("/gm", "/gn", "/schedule", "/letters", "/chat", "/about-me"):
+                shell = rune_app.render_shell(
+                    app.csrf,
+                    "en",
+                    default_route=route,
+                    asset_urls=app.resources.urls,
                 )
-                for pinned in (False, True):
-                    page = app.page(app.today(), kind, pinned)
-                    self.assertIn(b"/icons/app-32.png", page)
-                    self.assertNotIn(b'href="icons/', page)
-            self.assertIn(b"/icons/app-32.png", app.chat_page())
+                self.assertIn(b"/icons/app-32.png", shell)
+                self.assertNotIn(b'href="icons/', shell)
             self.assertEqual(set(ICON_TYPES), {"icons/app-32.png", "icons/app-192.png"})
 
     def test_source_imports_do_not_depend_on_old_top_level_modules(self):

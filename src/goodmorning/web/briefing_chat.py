@@ -2,7 +2,6 @@
 
 import datetime as dt
 import hashlib
-import html
 import json
 import logging
 import re
@@ -18,9 +17,7 @@ from goodmorning.runtime_files import atomic_text
 
 from . import language as ui
 from . import models as site_models
-from .about_me import desk_link
 from .avatar_images import image_urls
-from .briefing_resources import favicon_links
 from .chat_uploads import MAX_UPLOAD_BYTES, Uploads, attachment_ids
 from .session_inventory import chat_session_title
 
@@ -59,40 +56,6 @@ AVATAR_FILES = {
 
 def avatar_variant(theme):
     return "night" if theme == "gn" else "day"
-
-
-def avatar_widget(selected="f1", sources=None, class_name="desk-figure", theme="gm"):
-    custom = (sources or {}).get("custom")
-    sources = {
-        entry: (sources or {}).get(entry)
-        or {variant: "/" + name for variant, name in files.items()}
-        for entry, files in AVATAR_FILES.items()
-    }
-    if custom:
-        sources["custom"] = custom
-    ids = tuple(sources)
-    selected = selected if selected in ids else "f1"
-    variant = avatar_variant(theme)
-    options = html.escape(
-        json.dumps([{"id": entry, **sources[entry]} for entry in ids]), quote=True
-    )
-    profile = sources[selected]["profile"] or ""
-    animated = sources[selected].get(variant + "Animated")
-    # Display only: the avatar is chosen in the Account menu (language.py).
-    return (
-        f'<figure class="{class_name} avatar-display" data-avatar="{selected}" data-profile="{html.escape(profile, quote=True)}" data-avatar-options="{options}">'
-        '<div class="avatar-frame">'
-        # Only the main portrait moves, and never for readers who ask for reduced motion.
-        "<picture>"
-        + (
-            f'<source media="(prefers-reduced-motion: no-preference)" srcset="{html.escape(animated, quote=True)}">'
-            if animated
-            else ""
-        )
-        + f'<img class="avatar-image" src="{html.escape(sources[selected][variant], quote=True)}" alt="Secretary avatar" width="220" height="220"></picture>'
-        f'<img class="avatar-profile" src="{html.escape(profile or sources[selected][variant], quote=True)}" alt="" width="44" height="44">'
-        "</div></figure>"
-    )
 
 
 def avatar_id(value):
@@ -1963,136 +1926,3 @@ class Chats:
         saved = next((entry for entry in item["turns"] if entry["id"] == turn), {})
         mark = page_mark(body)
         return {"turn": turn, "owner": bool(mark) and saved.get("page") == mark["page"]}
-
-
-def page(
-    csrf,
-    ready,
-    connected,
-    secretary_name=None,
-    avatar="f1",
-    avatar_urls=None,
-    timezone="UTC",
-    theme="gm",
-    profile=None,
-):
-    if avatar not in AVATAR_IDS and not (
-        avatar == "custom" and (avatar_urls or {}).get("custom")
-    ):
-        avatar = "f1"
-    sources = dict(avatar_urls) if avatar_urls else {}
-    for entry, files in AVATAR_FILES.items():
-        sources.setdefault(
-            entry, {variant: "/" + name for variant, name in files.items()}
-        )
-    config = html.escape(
-        json.dumps(
-            {
-                "csrf": csrf,
-                "workspaceScope": hashlib.sha256(
-                    ("chat-workspace:" + csrf).encode()
-                ).hexdigest(),
-                "defaultMode": "secretary" if ready else "initialize",
-                "maxUploadBytes": MAX_UPLOAD_BYTES,
-                "timezone": timezone,
-                "connected": connected,
-                "secretary_name": secretary_name,
-                "avatar": avatar,
-                "avatars": [
-                    {"id": entry, **source} for entry, source in sources.items()
-                ],
-            }
-        ),
-        quote=True,
-    )
-    heading = html.escape(secretary_name) if secretary_name else "Your secretary"
-    conversation_name = (
-        html.escape(secretary_name) if secretary_name else ui.text("Your secretary")
-    )
-    title = (
-        (html.escape(secretary_name) + " — GoodMorning")
-        if secretary_name
-        else "Your secretary — GoodMorning"
-    )
-    return (
-        '<!doctype html><html lang="en" data-edition="'
-        + ("gn" if theme == "gn" else "gm")
-        + '"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-        "<title>"
-        + title
-        + "</title>"
-        + favicon_links()
-        + '<link rel="stylesheet" href="/briefing.css">'
-        '<link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/avatar.css">'
-        '<link rel="stylesheet" href="/scroll-rails.css"><script src="/scroll-rails.js" defer></script></head><body class="chat-page">'
-        '<a class="skip-link" href="#conversation">Skip to conversation</a>'
-        '<header class="masthead"><a class="wordmark" href="/chat">GoodMorning</a>'
-        '<nav class="edition-switch" aria-label="Your desk"><a class="edition-link" href="/gm">Morning</a>'
-        '<a class="edition-link" href="/gn">Evening</a><a class="edition-link" href="/schedule">Schedule</a><a class="edition-link" href="/letters">Letters</a><a class="edition-link selected" href="/chat" aria-current="page">Secretary</a>'
-        + desk_link(profile or {})
-        + "</nav></header>"
-        '<main class="chat-layout"><aside class="conversation-sidebar">'
-        '<div class="secretary-identity">'
-        + avatar_widget(avatar, sources, theme=theme)
-        + '<h1 id="secretary-heading">'
-        + heading
-        + "</h1>"
-        '</div><section id="conversation-history" aria-labelledby="history-heading">'
-        '<h2 id="history-heading">History conversations</h2>'
-        '<nav id="chat-history" aria-label="History conversations"></nav>'
-        '<p id="history-notice" role="status">Loading conversations…</p><button id="history-retry" type="button" hidden>Try again</button></section></aside>'
-        '<section class="conversation-panel" id="conversation" aria-label="Secretary conversation">'
-        '<h2 id="conversation-name" class="chat-visually-hidden" data-content>'
-        + conversation_name
-        + "</h2>"
-        '<header class="chat-topic-header"><div><p class="eyebrow" id="chat-topic-mode" hidden></p><h2 id="chat-topic">New conversation</h2></div>'
-        '<button id="new-conversation" type="button"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New conversation</span></button></header>'
-        '<p id="chat-resume-notice" role="status" hidden><span>Started a new conversation after 15 minutes away.</span> <a id="chat-resume" href="/chat">Resume previous conversation</a></p>'
-        '<div class="chat-help-row"><button id="chat-help" type="button" aria-controls="chat-guide" aria-expanded="false">'
-        '<span class="chat-help-mark" aria-hidden="true">?</span><span>What can I ask?</span></button></div>'
-        '<div id="chat-guide" hidden>'
-        '<p data-guide="initialize"'
-        + (" hidden" if ready else "")
-        + "><strong>Initialize</strong> — Set up your secretary for the first time, or review your location, timezone, name and preferences. Existing records and saved work stay intact.</p>"
-        '<div data-guide="secretary"'
-        + ("" if ready else " hidden")
-        + "><p>Everything happens in this one conversation. Just say what you need.</p><ul>"
-        "<li><strong>Save a to-do or an idea</strong> <em>“Call the dentist on Friday”</em> <span>Your secretary tells you whether it was saved as a to-do or an idea.</span></li>"
-        "<li><strong>Plan and review</strong> <em>“What’s due this week?”</em></li>"
-        "<li><strong>Have something checked for you</strong> <em>“Tell me when the train tickets drop under £40”</em></li>"
-        "<li><strong>Change your preferences</strong> <em>“I moved to Leeds”</em></li></ul>"
-        "<p>When it’s unclear whether you want something saved or done, your secretary asks first. Saving never starts the work, and changes that need your approval are confirmed first.</p></div>"
-        "<p>Come back within 15 minutes to continue this conversation. After longer, a new one starts, unless your secretary is still working or waiting for your answer; the old one stays in Previous conversations.</p>"
-        "<p>Write naturally; no commands are needed. Enter sends your message; Shift+Enter adds a new line.</p>"
-        "<p>Attach files with the paperclip, or paste or drag them in. <span>Up to 50 MB · kept 30 days</span></p></div>"
-        '<div id="chat-scroll" role="region" aria-label="Conversation" tabindex="0">'
-        '<div id="chat-empty"><img class="chat-empty-figure" src="'
-        + html.escape(sources[avatar].get(avatar_variant(theme)) or "", quote=True)
-        + '" alt="" width="220" height="220">'
-        '<h2 id="chat-welcome"></h2><p id="chat-hint"></p>'
-        '<div id="chat-starters"'
-        + ("" if ready else " hidden")
-        + ' aria-label="Conversation starters">'
-        '<button type="button" data-starter>Remind me to…</button><button type="button" data-starter>I had an idea…</button>'
-        '<button type="button" data-starter>What’s on this week?</button></div></div>'
-        '<div id="chat-earlier" hidden><button type="button" id="chat-earlier-button">Show earlier messages</button>'
-        '<p id="chat-earlier-note" hidden>Your earliest messages are too far back to show here.</p></div>'
-        '<div id="chat-messages" role="log" aria-label="Conversation messages" aria-live="polite" aria-relevant="additions text"></div>'
-        '<p id="chat-action-notice" role="status" hidden data-ui-text="Changes your secretary saved can’t be shown right now. Your conversation is kept."></p>'
-        '<div id="chat-questions"></div><p id="chat-status" role="status"></p><p id="request-language-note" role="status"></p></div>'
-        '<div class="chat-scroll-tools"><button type="button" id="chat-latest" hidden>Jump to latest</button></div>'
-        '<form id="chat-compose"><label for="chat-text" id="compose-label" class="chat-visually-hidden">Your message</label>'
-        '<div class="chat-input-row"><button type="button" id="chat-attach" aria-label="Attach files" aria-describedby="upload-note" title="Attach files" disabled>'
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>'
-        '<textarea id="chat-text" rows="1" maxlength="8000" placeholder="Your message…" enterkeyhint="send"></textarea>'
-        '<button type="submit" id="chat-send" disabled><span class="chat-send-label chat-visually-hidden">Send message</span>'
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><path d="m4 5 16 7-16 7 3-7-3-7Zm3 7h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>'
-        '<input id="chat-files" type="file" multiple hidden><div id="chat-attachments" aria-live="polite"></div>'
-        '<p id="upload-note">Up to 50 MB · kept 30 days</p>'
-        '</form><p id="chat-error" role="alert"></p>'
-        "<noscript>Enable JavaScript to talk with your secretary. Saved briefings remain readable.</noscript></section></main>"
-        '<div id="chat-config" hidden data-config="' + config + '"></div>'
-        '<script src="/questions.js" defer></script><script src="/avatar.js" defer></script>'
-        '<script src="/marked.js" defer></script><script src="/markdown.js" defer></script><script src="/chat-settings.js" defer></script><script src="/chat.js" defer></script></body></html>'
-    )

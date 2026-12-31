@@ -219,11 +219,15 @@ class GameTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 native.validate({**document, "sections": bad})
-        html = native.render_block(["deals", [row]], {}, DAY)
-        self.assertIn("−80%", html)
-        self.assertIn('<s class="deal-original">£39.99</s>', html)
-        self.assertIn("Sale ends", html)
-        self.assertNotIn("<img", html)  # Uncached covers are never hotlinked.
+        from goodmorning.web import ui_json
+
+        block = ui_json._deals_block(["deals", [row]], DAY, {})
+        item = block["items"][0]
+        self.assertEqual(item["discount_percent"], 80)
+        self.assertEqual(item["price"], "£7.99")
+        self.assertEqual(item["original_price"], "£39.99")
+        self.assertTrue(item["sale_ends_label"])
+        self.assertIsNone(item["image"])  # Uncached covers are never hotlinked.
         self.assertEqual(native.image_urls(document), [row[6]])
         self.assertEqual(ui.text("Game sales", lang="zh-CN"), "游戏特惠")
 

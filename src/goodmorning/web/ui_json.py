@@ -19,8 +19,8 @@ from goodmorning import anime, games, stocks
 from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings import briefing_glance as glance
 from goodmorning.briefings.briefing_day import briefing_day
+from goodmorning.briefings.briefing_document import is_life_category
 from goodmorning.briefings.briefing_images import cached_previews
-from goodmorning.briefings.briefing_layout import is_life_category
 from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
 from goodmorning.briefings.briefing_stream import load as load_preview
 from goodmorning.briefings.briefing_web import (
@@ -436,6 +436,8 @@ def _extract_task_flags(
 def _action_day_label(day, briefing_date):
     if not day:
         return ui.text("To be scheduled")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return visible_text(day)
     if briefing_date and day < briefing_date:
         return ui.text("Still open") + " — " + ui.day_text(day)
     if native.later(day, briefing_date):
@@ -2442,7 +2444,12 @@ def bootstrap_json(app, page=None):
     zone = profile.get("timezone")
     now = app.now() if app.now else None
     clock = clock_theme(zone, now)
-    today = briefing_day(zone, now) if zone else None
+    today = None
+    if zone:
+        try:
+            today = briefing_day(zone, now)
+        except (ValueError, KeyError, Exception):
+            zone, today = None, None
     valid_dates = (
         [(Date.fromisoformat(today) - timedelta(days=i)).isoformat() for i in range(7)]
         if today

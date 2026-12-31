@@ -3,7 +3,6 @@
 import argparse
 import gzip
 import hashlib
-import html
 import json
 import logging
 import re
@@ -12,39 +11,28 @@ import threading
 import time
 from contextlib import ExitStack
 from datetime import date as Date
-from datetime import datetime, timedelta
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from zoneinfo import ZoneInfo
 
 from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings.briefing_day import briefing_day
 from goodmorning.briefings.briefing_document import source_path
 from goodmorning.briefings.briefing_images import (
-    cached_previews,
     checked_image,
     small_preview,
 )
-from goodmorning.briefings.briefing_layout import celestial
-from goodmorning.briefings.briefing_stream import DEFAULT_PLANS, require_final
 from goodmorning.briefings.briefing_stream import load as load_preview
+from goodmorning.briefings.briefing_stream import require_final
 from goodmorning.briefings.briefing_web import (
     ASSETS,
     KINDS,
-    TOP_BANDS,
     build,
-    edition,
     loader_scene,
-    one_line,
-    open_count,
-    plan_chips,
-    preview_shell,
-    section_body,
-    section_markup,
 )
 from goodmorning.runtime_files import atomic_text, profile_fields, runtime_lock
 
@@ -52,8 +40,6 @@ from . import (
     about_me,
     app_briefings,
     ideas,
-    letters,
-    quick_chat,
     rune_app,
     schedule,
     ui_json,
@@ -77,7 +63,6 @@ from .briefing_chat import (
     DROPPED_BODY_BYTES,
     Chats,
     avatar_id,
-    avatar_widget,
     close_question,
     model_answer,
     parked_forms,
@@ -85,14 +70,11 @@ from .briefing_chat import (
     valid_answer,
     write_avatar,
 )
-from .briefing_chat import page as chat_page
 from .briefing_reminders import ReminderLines, Unknown
 from .briefing_resources import (
-    GEN_ICON_NAMES,
     ByteCache,
     Resources,
     accepts_gzip,
-    favicon_links,
 )
 from .chat_theme import clock_theme
 from .chat_uploads import (
@@ -104,20 +86,10 @@ from .chat_uploads import (
 )
 from .generation_clock import timestamp
 from .quick_notes import Notes
-from .release import VERSION, acknowledge_version, release_info
+from .release import acknowledge_version, release_info
 from .session_inventory import job_session_title
 
 DROPPED_ROUTE = re.compile(r"/api/chats/([a-f0-9]{32})/dropped")
-
-
-def desk_animation_markup(kind):
-    scene = "desk-evening" if kind == "gn" else "desk-morning"
-    return (
-        f'<div class="desk-animation" aria-hidden="true" data-scene="{scene}">'
-        '<i class="desk-sparkle">✦</i>'
-        f'<span class="desk-icon-wrap"><img class="desk-icon" src="/icons/gen-{scene}.png" alt="" width="46" height="46" decoding="async"></span>'
-        '<i class="desk-sparkle">✦</i></div>'
-    )
 
 
 # Waiting-page labels for the step the job helper recorded: collecting a section's
@@ -357,7 +329,6 @@ class BrowserApp:
         self.csrf = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         self.cache = ByteCache(16 * 1024 * 1024, 14)
-        self.pages = ByteCache(8 * 1024 * 1024, 14)
         self.profile_cache = None
         self.media = ByteCache(4 * 1024 * 1024, 128)
         self.thumbnails = ByteCache(2 * 1024 * 1024, 128)
@@ -554,75 +525,6 @@ class BrowserApp:
             self.set_avatar("custom")
             return self.avatar_settings()
 
-    def briefing_avatar(self, avatar=None, kind="gm"):
-        return avatar_widget(
-            avatar or self.avatar(), self.avatar_sources(), "briefing-avatar", kind
-        )
-
-    def letter(self, text, portrait=""):
-        """The Glance layout's body class and hero copy column, and the account timezone briefing.js reads the clock in.
-
-        Returns the page and whether it had a hero to wrap."""
-        zone = f' data-zone="{html.escape(self.zone, quote=True)}"' if self.zone else ""
-        text = re.sub(
-            r"<body([^>]*)>",
-            lambda match: "<body" + match[1] + ' class="briefing-letter"' + zone + ">",
-            text,
-            count=1,
-        )
-        return re.subn(
-            r'<div class="hero-copy">(.*?)</div>',
-            lambda match: (
-                '<div class="hero-copy">'
-                + portrait
-                + '<div class="letter-copy">'
-                + match[1]
-                + "</div></div>"
-            ),
-            text,
-            count=1,
-            flags=re.DOTALL,
-        )
-
-    def briefing_layout(self, text, avatar=None, kind="gm"):
-        text = text.replace(
-            "</head>",
-            '<link rel="stylesheet" href="/scroll-rails.css"><script src="/scroll-rails.js" defer></script></head>',
-        )
-        portrait = self.briefing_avatar(avatar, kind)
-        text, count = self.letter(text, portrait)
-        if not count:
-            text = re.sub(
-                r'<div class="waiting-art">.*?</div>',
-                lambda match: match[0] + portrait,
-                text,
-                count=1,
-                flags=re.DOTALL,
-            )
-        text = re.sub(
-            r'<div class="briefing-tools">.*?</div>', "", text, count=1, flags=re.DOTALL
-        )
-        questions = '<div id="agent-questions"></div>'
-        if questions in text and "<article" in text:
-            text = text.replace(questions, "", 1)
-            text = text.replace("<article", questions + "<article", 1)
-        text = text.replace(
-            "</head>", '<link rel="stylesheet" href="/avatar.css"></head>'
-        )
-        text = text.replace(
-            "</body>", '<script src="/avatar.js" defer></script></body>'
-        )
-        picker = (
-            '<button id="mobile-sections" type="button" hidden aria-controls="mobile-section-dialog" aria-expanded="false" aria-label="Browse sections">'
-            '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Sections</span></button>'
-            '<dialog id="mobile-section-dialog" aria-labelledby="mobile-section-heading"><header><h2 id="mobile-section-heading">Briefing sections</h2>'
-            '<button id="close-sections" type="button" aria-label="Close sections"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true"><path d="m6 6 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></header>'
-            '<nav id="mobile-section-list" aria-label="Briefing sections"></nav>'
-            '<a id="sections-top" href="#page-top"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 11 6-6 6 6M12 5v14"/></svg><span>Back to top</span></a></dialog>'
-        )
-        text = text.replace("</body>", picker + "</body>")
-        return text
-
     def chat_settings(self):
         from goodmorning.setup_check import profile_status
 
@@ -645,51 +547,6 @@ class BrowserApp:
             "avatars": self.avatar_settings()["avatars"],
         }
 
-    def chat_page(self):
-        settings = self.chat_settings()
-        return self.resources.rewrite(
-            ui.page(
-                chat_page(
-                    self.csrf,
-                    settings["defaultMode"] == "secretary",
-                    settings["connected"],
-                    settings.get("secretary_name"),
-                    settings["avatar"],
-                    {
-                        item["id"]: {
-                            key: value for key, value in item.items() if key != "id"
-                        }
-                        for item in settings["avatars"]
-                    },
-                    settings["timezone"],
-                    settings["theme"],
-                    self.profile(),
-                ),
-                self.csrf,
-                "/chat",
-                avatars=True,
-            )
-        ).encode()
-
-    def initialization_page(self, kind):
-        switches = (
-            "".join(
-                f'<a class="edition-link{" selected" if other == kind else ""}" href="/{other}">{label}</a>'
-                for other, label in KINDS.items()
-            )
-            + '<a class="edition-link" href="/schedule">Schedule</a><a class="edition-link" href="/letters">Letters</a>'
-        )
-        text = f'<!doctype html><html lang="en" data-edition="{kind}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Initialize your secretary — GoodMorning</title><link rel="stylesheet" href="/briefing.css"></head><body><header class="masthead"><a class="wordmark" href="/{kind}">GoodMorning</a><nav class="edition-switch" aria-label="Edition">{switches}<a class="edition-link" href="/chat">Secretary</a>{about_me.desk_link(self.profile())}</nav></header><main><section class="waiting-room"><div class="waiting-art">{celestial(kind)}</div><h1>Let’s make this yours.</h1><p class="subtitle">Finish setup to get your briefings. Your saved records stay unchanged.</p><a id="initialize" class="initialize-button" href="/chat?mode=initialize">Initialize my secretary</a></section></main></body></html>'
-        text = self.briefing_layout(text, kind=kind)
-        return self.resources.rewrite(
-            ui.page(
-                text.replace("</head>", favicon_links() + "</head>"),
-                self.csrf,
-                "/" + kind,
-                avatars=True,
-            )
-        ).encode()
-
     def dates(self):
         today = Date.fromisoformat(self.today())
         return [(today - timedelta(days=i)).isoformat() for i in range(7)]
@@ -701,26 +558,6 @@ class BrowserApp:
 
     def save_jobs(self):
         atomic_text(self.job_file, json.dumps(self.jobs) + "\n")
-
-    def week(self, date, kind):
-        days = []
-        today = self.today()
-        for day in reversed(self.dates()):
-            label = ui.day_label(day)
-            ready = self.source(day, kind).is_file()
-            selected = ' aria-current="date"' if day == date else ""
-            link = f"/{kind}" if day == today else f"/d/{day}/{kind}"
-            marker = '<span class="today-marker">Today</span>' if day == today else ""
-            missing = "" if ready else ' class="is-missing"'
-            # Saved is the usual case; only a missing day says so.
-            days.append(
-                f'<a href="{link}"{missing}{selected}>{marker}{label}{"" if ready else "<small>Not generated</small>"}</a>'
-            )
-        return (
-            '<nav class="week-picker" aria-label="Past seven briefing days">'
-            + "".join(days)
-            + "</nav>"
-        )
 
     def files(self, date, kind):
         signature = []
@@ -788,330 +625,6 @@ class BrowserApp:
                 return None
             self.thumbnails.put(name, preview, len(preview))
             return preview
-
-    def page(self, date, kind, pinned):
-        if (
-            not pinned
-            and self.chat_settings()["defaultMode"] == "initialize"
-            and not native.source_path(self.runtime, date, kind).is_file()
-        ):
-            return self.initialization_page(kind)
-        path = self.source(date, kind)
-        week = self.week(date, kind)
-        confirmed = path.is_file()
-        avatar = self.avatar()
-        current_job = self.jobs.get(date + "." + kind)
-        if (
-            confirmed
-            and self.preflight
-            and current_job
-            and self.status(current_job["id"])["state"] != "ready"
-        ):
-            confirmed = False
-        page_key = (
-            date,
-            kind,
-            pinned,
-            ui.current(),
-            tuple(site_colors.current().items()),
-            VERSION,
-        )
-        page_signature = None
-        if confirmed:
-            manifest = self.runtime / "browser-images" / date / "manifest.json"
-            if manifest.parent.is_symlink():
-                raise ValueError("Unsafe image manifest")
-            page_signature = (
-                self.file_signature(path),
-                self.file_signature(manifest),
-                week,
-                VERSION,
-                avatar,
-                json.dumps(self.avatar_sources(), sort_keys=True),
-                self.profile().get("secretary_name"),
-                self.profile().get("gender"),
-                self.zone,
-                current_job and (current_job["id"], current_job["state"]),
-            )
-            with self.lock:
-                cached = self.pages.get(page_key)
-                if cached and cached[0] == page_signature:
-                    return cached[1]
-        if confirmed:
-            text = self.files(date, kind)[f"{kind}.html"].decode()
-            switches = "".join(
-                f'<a class="edition-link{" selected" if other == kind else ""}" href="{f"/d/{date}/{other}" if pinned else f"/{other}"}">{label}</a>'
-                for other, label in KINDS.items()
-            )
-            text = re.sub(
-                r'<nav class="edition-switch"[^>]*>.*?</nav>',
-                '<nav class="edition-switch" aria-label="Edition">'
-                + switches
-                + "</nav>",
-                text,
-            )
-            text = text.replace('<main id="content">', '<main id="content">' + week)
-            prepared = datetime.fromtimestamp(path.stat().st_mtime, ZoneInfo(self.zone))
-            text = text.replace(
-                '<div class="hero-meta">',
-                '<div class="hero-meta"><span class="prepared">'
-                + ui.ui("Prepared at {time}", time=f"{prepared:%H:%M}")
-                + "</span>",
-                1,
-            )
-            text = text.replace('href="briefing.css"', 'href="/briefing.css"').replace(
-                'src="briefing.js"', 'src="/briefing.js"'
-            )
-            text = text.replace(
-                'href="fonts/lora-italic.woff2"', 'href="/fonts/lora-italic.woff2"'
-            )
-            text = text.replace('href="index.html"', f'href="/{kind}"')
-            text = text.replace(
-                f'href="{kind}{path.suffix}"', f'href="/d/{date}/{kind}{path.suffix}"'
-            ).replace('src="media/', 'src="/media/')
-        else:
-            current = date == self.today()
-            button = (
-                '<button id="generate" type="button">Prepare my '
-                + KINDS[kind].lower()
-                + " briefing</button>"
-                if current and self.chamber
-                else ""
-            )
-            heading = (
-                "Your briefing awaits."
-                if current
-                else "No briefing was prepared for this day."
-            )
-            detail = (
-                "Would you like your secretary to put it together?"
-                if current
-                else "Past briefings can’t be created afterwards. Your saved plans for this day are still in Schedule."
-            )
-            if not current:
-                offset = (
-                    Date.fromisoformat(date) - Date.fromisoformat(self.today())
-                ).days
-                button = f'<a class="initialize-button" href="/schedule?view=day&amp;day={offset}">Open this day in Schedule</a>'
-            if current and not self.chamber:
-                detail = (
-                    "Generation is not connected. Ask your administrator to connect it."
-                )
-            switches = "".join(
-                f'<a class="edition-link{" selected" if other == kind else ""}" href="{f"/d/{date}/{other}" if pinned else f"/{other}"}">{label}</a>'
-                for other, label in KINDS.items()
-            )
-            text = f'<!doctype html><html lang="en" data-edition="{kind}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>{KINDS[kind]} briefing — GoodMorning</title><link rel="stylesheet" href="/briefing.css"></head><body><header class="masthead"><a class="wordmark" href="/{kind}">GoodMorning</a><nav class="edition-switch" aria-label="Edition">{switches}</nav></header><main>{week}<section class="waiting-room"><div class="waiting-art">{celestial(kind)}</div><p class="eyebrow">{KINDS[kind]} edition</p><h1>{heading}</h1><p class="subtitle">{detail}</p>{button}<div id="generation" hidden>{desk_animation_markup(kind)}<progress id="generation-progress" max="100" value="5" aria-label="Briefing preparation stages"></progress><p id="generation-status" role="status"></p><div id="agent-questions"></div></div><p id="generation-error" role="alert"></p><noscript>Enable JavaScript to prepare a briefing. Saved editions can still be read.</noscript></section></main></body></html>'
-            if (current and self.chamber) or date + "." + kind in self.jobs:
-                controls = re.search(r'<div id="generation".*?</noscript>', text)[0]
-                document = {
-                    "v": 1,
-                    "greeting": heading,
-                    "opening": detail,
-                    "sections": [],
-                }
-                text = edition(
-                    document,
-                    date,
-                    kind,
-                    KINDS,
-                    preview_plan=DEFAULT_PLANS[kind],
-                    ui_intro=True,
-                )
-                text = text.replace('<main id="content">', '<main id="content">' + week)
-                text = re.sub(
-                    r'<nav class="edition-switch"[^>]*>.*?</nav>',
-                    '<nav class="edition-switch" aria-label="Edition">'
-                    + switches
-                    + "</nav>",
-                    text,
-                )
-                text = re.sub(
-                    r'<div class="briefing-tools">.*?</div>',
-                    '<section class="generation-desk">'
-                    + button
-                    + controls
-                    + "</section>",
-                    text,
-                )
-                text = (
-                    text.replace('href="briefing.css"', 'href="/briefing.css"')
-                    .replace('src="briefing.js"', 'src="/briefing.js"')
-                    .replace('href="fonts/', 'href="/fonts/')
-                    .replace('href="index.html"', f'href="/{kind}"')
-                )
-        text = self.briefing_layout(text, avatar, kind)
-        can_restart = date == self.today() and bool(self.chamber) and self.preflight
-        if can_restart:
-            hidden = "" if confirmed or current_job else " hidden"
-            disabled = "" if confirmed else " disabled"
-            tools = (
-                '<div class="briefing-actions"><button id="regenerate" type="button" aria-haspopup="dialog"'
-                + hidden
-                + disabled
-                + ">"
-                '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M16 8a6 6 0 1 0 .2 3M16 3v5h-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-                "<span>Regenerate briefing</span></button></div>"
-            )
-            # Beside the headline, with the time the edition was prepared (#372); messages go under the top.
-            text = text.replace(
-                '<div class="hero-meta">', '<div class="hero-meta">' + tools, 1
-            ).replace(
-                "<article",
-                '<p id="regeneration-status" role="status"></p><p id="regeneration-error" role="alert"></p><article',
-                1,
-            )
-            dialog = (
-                '<dialog id="regenerate-dialog" aria-labelledby="regenerate-title" aria-describedby="regenerate-description">'
-                '<form method="dialog"><p class="eyebrow">A fresh start</p><h2 id="regenerate-title">Regenerate today’s briefing?</h2>'
-                '<p id="regenerate-description">Your last saved briefing stays safe until the new one is saved. Tasks, completions and saved feedback are kept. A new secretary session will prepare the replacement.</p>'
-                '<div class="dialog-actions"><button value="cancel">Keep this briefing</button><button value="regenerate" id="confirm-regenerate">Regenerate briefing</button></div></form></dialog>'
-            )
-            text = text.replace("</body>", dialog + "</body>")
-        text = text.replace(
-            '<p id="generation-status" role="status"></p>',
-            '<p id="generation-status" role="status"></p><p id="generation-elapsed"></p><p id="request-language-note" role="status"></p>',
-        )
-        missing = not confirmed
-        config_data = {
-            "date": date,
-            "kind": kind,
-            "pinned": pinned,
-            "csrf": self.csrf if missing or can_restart else None,
-            "missing": missing,
-            "job": current_job["id"] if current_job else None,
-            # Namespaces the evening check-in answers this device keeps; the gateway changes it with every sign-in.
-            "workspaceScope": hashlib.sha256(
-                ("chat-workspace:" + self.csrf).encode()
-            ).hexdigest(),
-            "genIcons": {
-                name: self.resources.urls[f"icons/gen-{name}.png"]
-                for name in GEN_ICON_NAMES
-            },
-        }
-        config = json.dumps(config_data).replace("<", "\\u003c")
-        # Inert JSON in a data attribute; no inline scripts or unsafe HTML.
-        marker = (
-            '<div id="browser-config" hidden data-config="'
-            + html.escape(config, quote=True)
-            + '"></div><script src="/questions.js" defer></script><script src="/browser.js" defer></script>'
-        )
-        # Idea buttons write records, so they load only here, never in a saved offline copy.
-        marker += '<script src="/idea-cards.js" defer></script>'
-        text = re.sub(
-            r'(<nav class="edition-switch"[^>]*>.*?)(</nav>)',
-            lambda match: (
-                match[1]
-                + '<a class="edition-link" href="/schedule">Schedule</a><a class="edition-link" href="/letters">Letters</a><a class="edition-link" href="/chat">Secretary</a>'
-                + about_me.desk_link(self.profile())
-                + match[2]
-            ),
-            text,
-            count=1,
-        )
-        text = text.replace('href="icons/', 'href="/icons/')
-        if '<link rel="icon"' not in text:
-            text = text.replace("</head>", favicon_links() + "</head>")
-        return_to = f"/d/{date}/{kind}" if pinned else f"/{kind}"
-        output = self.resources.rewrite(
-            ui.page(
-                quick_chat.widget(
-                    text.replace("</body>", marker + "</body>"), self.csrf
-                ),
-                self.csrf,
-                return_to,
-                avatars=True,
-            )
-        ).encode()
-        if confirmed:
-            with self.lock:
-                self.pages.put(page_key, (page_signature, output), len(output))
-        return output
-
-    def offline_page(self, kind):
-        """The latest saved edition as the read-only copy a device keeps for reading offline (sw.js).
-
-        It has no request token, form or account control, so keeping it on a device keeps no secret.
-        None while the newest saved edition awaits its check, so devices keep the copy they have."""
-        date = next(
-            (day for day in self.dates() if self.source(day, kind).is_file()), None
-        )
-        if date is None:
-            raise ValueError("No saved edition")
-        job = self.jobs.get(date + "." + kind)
-        if self.preflight and job and self.status(job["id"])["state"] != "ready":
-            return None
-        saved = datetime.fromtimestamp(
-            self.source(date, kind).stat().st_mtime, ZoneInfo(self.zone)
-        )
-        time_text = f"{saved:%H:%M}"
-        # The same Glance layout as the live page, without the secretary or its buttons.
-        text, _ = self.letter(self.files(date, kind)[f"{kind}.html"].decode())
-        switches = "".join(
-            f'<a class="edition-link{" selected" if other == kind else ""}" href="/{other}">{label}</a>'
-            for other, label in KINDS.items()
-        )
-        text = re.sub(
-            r'<nav class="edition-switch"[^>]*>.*?</nav>',
-            '<nav class="edition-switch" aria-label="Edition">' + switches + "</nav>",
-            text,
-        )
-        text = re.sub(
-            r'<div class="briefing-tools">.*?</div>', "", text, count=1, flags=re.DOTALL
-        )
-        # The app card needs the network to download or link anything.
-        text = re.sub(r'<aside class="app-card".*?</aside>', "", text, flags=re.DOTALL)
-        text = text.replace('href="briefing.css"', 'href="/briefing.css"').replace(
-            'src="briefing.js"', 'src="/briefing.js"'
-        )
-        text = (
-            text.replace('href="fonts/', 'href="/fonts/')
-            .replace('href="icons/', 'href="/icons/')
-            .replace('href="index.html"', f'href="/{kind}"')
-        )
-        # The device keeps only each image's plain source, so no other size is asked for offline.
-        text = re.sub(
-            r'\s(?:srcset|sizes)="[^"]*"',
-            "",
-            text.replace('src="media/', 'src="/media/'),
-        )
-        # briefing.js drops the date only while the edition is the account's current day in its timezone, and
-        # sw.js marks a copy shown because the server failed rather than the connection (unreachable).
-        date_text = ui.day_text(saved.date().isoformat())
-        notice = (
-            f'<p class="offline-notice" role="status" data-day="{date}" data-zone="{html.escape(self.zone, quote=True)}">'
-            '<span class="offline-earlier">'
-            + ui.ui(
-                "You’re offline · showing the version from {date}, {time}.",
-                date=date_text,
-                time=time_text,
-            )
-            + "</span>"
-            '<span class="offline-today" hidden>'
-            + ui.ui("You’re offline · showing the version from {time}.", time=time_text)
-            + "</span>"
-            '<span class="unreachable-earlier" hidden>'
-            + ui.ui(
-                "GoodMorning can’t be reached right now · showing the version from {date}, {time}.",
-                date=date_text,
-                time=time_text,
-            )
-            + "</span>"
-            '<span class="unreachable-today" hidden>'
-            + ui.ui(
-                "GoodMorning can’t be reached right now · showing the version from {time}.",
-                time=time_text,
-            )
-            + "</span> "
-            '<a href="">' + ui.ui("Try again") + "</a></p>"
-        )
-        text = text.replace('<main id="content">', '<main id="content">' + notice, 1)
-        text = text.replace(
-            "</head>",
-            '<link rel="stylesheet" href="/color-schemes.css"><link rel="stylesheet" href="/pixel.css"></head>',
-            1,
-        )
-        return self.resources.rewrite(ui.translate(site_colors.mark(text))).encode()
 
     def start(self, date, kind, requested_at=None):
         if self.chat_settings()["defaultMode"] == "initialize":
@@ -1734,78 +1247,6 @@ class BrowserApp:
         if not job:
             raise ValueError("Unknown briefing job")
         return job
-
-    def preview(self, identifier, after=-1):
-        job = self.job(identifier)
-        target = self.job_dir / (identifier + ".preview.json")
-        checkpoint = load_preview(target)
-        if not checkpoint:
-            return {"revision": None}
-        plan, outcomes, document = (
-            checkpoint[key] for key in ("plan", "outcomes", "document")
-        )
-        if not -1 <= after <= len(outcomes):
-            raise ValueError("Invalid preview offset")
-        images, _ = cached_previews(
-            self.runtime / "browser-images" / job["date"],
-            native.image_urls(document),
-            responsive=True,
-        )
-        images = {
-            url: {**entry, "src": "/" + entry["src"].lstrip("/")}
-            for url, entry in images.items()
-        }
-        changes, sections = [], iter(document["sections"])
-        for index, outcome in enumerate(outcomes):
-            section = next(sections) if outcome == "ready" else None
-            if index < after:
-                continue
-            change = {"index": index, "state": outcome}
-            if section:
-                title = native.section_title(
-                    section, job["date"], document.get("lang", "en")
-                )
-                content = section_body(
-                    section, document, images, job["date"], job["kind"]
-                )
-                change["html"] = section_markup(
-                    index + 1,
-                    native.escaped(title),
-                    content,
-                    section[0],
-                    kind=job["kind"],
-                    count=open_count(section, job["date"]),
-                )
-                if (
-                    section[0] not in TOP_BANDS
-                    and section[0] not in ("attention", "reminders", "notes")
-                    and "wx-chart" not in content
-                    and one_line(section)
-                ):
-                    change["strip"] = True
-            changes.append(change)
-        result = {
-            "revision": self.preview_revision(checkpoint, job),
-            "image_revision": self.image_revision(job),
-            "resolved": len(outcomes),
-            "planned": len(plan),
-            "greeting": document["greeting"]
-            or ui.text(
-                "Preparing tonight’s briefing…"
-                if job["kind"] == "gn"
-                else "Preparing today’s briefing…",
-                lang=document.get("lang", "en"),
-            ),
-            "opening": document["opening"],
-            "lang": document.get("lang", "en"),
-            "changes": changes,
-        }
-        if after == -1:
-            result["sections"] = self.resources.rewrite(
-                preview_shell(plan, kind=job["kind"])
-            )
-            result["chips"] = plan_chips(plan, False, job["kind"])
-        return result
 
     def image_revision(self, job):
         path = self.runtime / "browser-images" / job["date"] / "manifest.json"
@@ -2437,10 +1878,6 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 data = json.dumps(data).encode()
             if content_type.startswith("text/html"):
                 compress = False
-            # Unsent attachment previews are local blob: images on /chat and in the desk pages' quick chat.
-            previews = content_type.startswith("text/html") and (
-                urlsplit(self.path).path == "/chat" or b'id="quick-chat"' in data
-            )
             if etag is not None:
                 tag = etag
             elif weak_etag:
@@ -2525,14 +1962,6 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             if extra_headers:
                 for header_name, header_val in extra_headers.items():
                     self.send_header(header_name, header_val)
-            pending_ui_cookie = getattr(self, "_pending_ui_cookie", None)
-            if (
-                pending_ui_cookie
-                and content_type.startswith("text/html")
-                and 200 <= status < 400
-            ):
-                self.send_header("Set-Cookie", pending_ui_cookie)
-                self._pending_ui_cookie = None
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Referrer-Policy",
@@ -2541,19 +1970,25 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 else "no-referrer",
             )
             # Desk icons are data: URIs inside the stylesheets, as behind the gateway.
-            image_sources = "'self' blob: data:" if previews else "'self' data:"
             self.send_header(
                 "Content-Security-Policy",
                 csp
-                or f"default-src 'none'; style-src 'self'; script-src 'self'; img-src {image_sources}; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                or "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             )
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
 
         def respond_offline_json(self, kind):
-            snapshot_data = ui_json.offline_json(app, kind)
             owner = ui_json.local_owner_tag(app.runtime)
+            try:
+                snapshot_data = ui_json.offline_json(app, kind)
+            except ValueError:
+                return self.respond(
+                    {"error": "No saved offline briefing"},
+                    404,
+                    owner=owner,
+                )
             if snapshot_data is None:
                 return self.respond(
                     {"error": "This briefing is being checked; try again shortly."},
@@ -2632,35 +2067,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 self.select_language()
                 self.select_color_schemes()
                 is_offline = path.startswith("/offline/")
-                explicit_ui = (
-                    rune_app.parse_ui_query(parsed.query)
-                    if rune_app.RUNE_PAGE_ROUTES.fullmatch(path) and not is_offline
-                    else None
-                )
-                self._pending_ui_cookie = (
-                    rune_app.ui_cookie_header(
-                        explicit_ui,
-                        secure=self.headers.get("X-Forwarded-Proto", "").lower()
-                        == "https",
-                    )
-                    if explicit_ui is not None and not gateway_key
-                    else None
-                )
-                ui_cookie = (
-                    rune_app.normalize_ui_mode(
-                        self.headers.get(rune_app.UI_PREF_HEADER, "")
-                    )
-                    if gateway_key
-                    else rune_app.parse_ui_cookie(self.headers.get("Cookie", ""))
-                )
-                if rune_app.wants_rune_ui(
-                    path,
-                    parsed.query,
-                    is_offline=is_offline,
-                    cookie_value=ui_cookie,
-                ) and not (
+                if rune_app.RUNE_PAGE_ROUTES.fullmatch(path) and not (
                     is_offline and ui_json.wants_json(parsed.query, self.headers)
                 ):
+                    if not rune_app.dist_available():
+                        return self.respond(
+                            {"error": "GoodMorning web bundle is not available."},
+                            503,
+                        )
                     return self.respond(
                         rune_app.render_shell(
                             app.csrf,
@@ -2676,6 +2090,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         ),
                         content_type="text/html; charset=utf-8",
                         vary="Accept-Encoding, Cookie",
+                        owner=ui_json.local_owner_tag(app.runtime),
                         csp=rune_app.RUNE_SHELL_CSP,
                         extra_headers=(
                             {rune_app.RUNE_SHELL_HEADER: "1"} if gateway_key else None
@@ -2709,8 +2124,16 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if avatar_image:
                     image = find_image(app.runtime, avatar_image[1])
                     if image:
-                        return self.respond(image, content_type="image/png")
-                    return self.respond({"error": "Not found"}, 404)
+                        return self.respond(
+                            image,
+                            content_type="image/png",
+                            owner=ui_json.local_owner_tag(app.runtime),
+                        )
+                    return self.respond(
+                        {"error": "Not found"},
+                        404,
+                        owner=ui_json.local_owner_tag(app.runtime),
+                    )
                 if path == "/api/release":
                     return self.respond(release_info(), compress=True)
                 if path == "/api/release/seen":
@@ -2830,58 +2253,21 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         vary="Accept-Encoding, Cookie",
                         weak_etag=True,
                     )
-                if path in ("/schedule", "/api/schedule"):
+                if path == "/api/schedule":
                     raw_query = parse_qs(parsed.query, keep_blank_values=True)
-                    if path == "/api/schedule":
-                        explicit_fmt = ui_json.parse_format_param(raw_query)
-                        sched_query = {
-                            k: v for k, v in raw_query.items() if k != "format"
-                        }
-                        mode, offset = schedule.schedule_query(sched_query)
-                        want_json = (
-                            explicit_fmt == "json"
-                            if explicit_fmt is not None
-                            else ui_json.prefers_json(self.headers.get("Accept", ""))
-                        )
-                        if want_json:
-                            return self.respond(
-                                ui_json.schedule_json(app, offset, mode),
-                                compress=True,
-                                cache="private, no-cache",
-                                vary="Accept, Accept-Encoding, Cookie",
-                                weak_etag=True,
-                            )
-                        return self.respond(
-                            schedule.snapshot(app, offset, mode),
-                            compress=True,
-                            cache="private, no-cache",
-                            vary="Accept, Accept-Encoding, Cookie",
-                            weak_etag=True,
-                        )
-                    mode, offset = schedule.schedule_query(raw_query)
+                    ui_json.parse_format_param(raw_query)
+                    sched_query = {k: v for k, v in raw_query.items() if k != "format"}
+                    mode, offset = schedule.schedule_query(sched_query)
                     return self.respond(
-                        schedule.page(app, offset, mode),
-                        content_type="text/html; charset=utf-8",
-                    )
-                if path == "/about-me":
-                    return self.respond(
-                        about_me.page(app), content_type="text/html; charset=utf-8"
-                    )
-                letter = re.fullmatch(r"/letters(?:/(\d{4}-\d{2}-\d{2}))?", path)
-                if letter:
-                    return self.respond(
-                        letters.page(app, letter[1]),
-                        content_type="text/html; charset=utf-8",
+                        ui_json.schedule_json(app, offset, mode),
+                        compress=True,
+                        cache="private, no-cache",
+                        vary="Accept, Accept-Encoding, Cookie",
+                        weak_etag=True,
                     )
                 if path == "/api/queue":
                     # Standalone viewers have no shared gateway waiting line.
                     return self.respond({"queue": [], "depth": 0})
-                if path == "/chat":
-                    return self.respond(
-                        app.chat_page(),
-                        content_type="text/html; charset=utf-8",
-                        compress=True,
-                    )
                 if path == "/api/chats":
                     return self.respond(
                         {**app.chat_settings(), "chats": app.chats.listing()},
@@ -2919,18 +2305,13 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 preview = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/preview", path)
                 if preview:
                     query = parse_qs(parsed.query, keep_blank_values=True)
+                    ui_json.parse_format_param(query)
                     try:
                         after = int(query.get("after", ["-1"])[0])
                     except ValueError:
                         return self.respond({"error": "Invalid preview offset"}, 400)
-                    if ui_json.wants_json(parsed.query, self.headers):
-                        return self.respond(
-                            ui_json.preview_json(app, preview[1], after),
-                            compress=True,
-                            vary="Accept, Accept-Encoding",
-                        )
                     return self.respond(
-                        app.preview(preview[1], after),
+                        ui_json.preview_json(app, preview[1], after),
                         compress=True,
                         vary="Accept, Accept-Encoding",
                     )
@@ -2967,57 +2348,20 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         308,
                         location=old[1] + ("?" + parsed.query if parsed.query else ""),
                     )
-                if path in ("/", "/index.html", "/gm", "/gn"):
-                    kind = "gn" if path == "/gn" else "gm"
-                    if not app.profile().get("timezone"):
-                        return self.respond(
-                            app.initialization_page(kind),
-                            content_type="text/html; charset=utf-8",
-                            compress=True,
-                        )
-                    day = app.today()
-                    page = app.page(day, kind, False)
-                    return self.respond(
-                        page,
-                        content_type="text/html; charset=utf-8",
-                        compress=b"&quot;csrf&quot;: null" in page,
-                    )
                 api_offline = re.fullmatch(r"/api/offline/(gm|gn)", path)
                 if api_offline:
                     return self.respond_offline_json(api_offline[1])
                 offline = re.fullmatch(r"/offline/(gm|gn)", path)
-                if offline:
-                    if ui_json.wants_json(parsed.query, self.headers):
-                        return self.respond_offline_json(offline[1])
-                    page = app.offline_page(offline[1])
-                    if page is None:
-                        return self.respond(
-                            {
-                                "error": "This briefing is being checked; try again shortly."
-                            },
-                            503,
-                        )
-                    return self.respond(
-                        page,
-                        content_type="text/html; charset=utf-8",
-                        vary="Accept",
-                    )
-                edition = re.fullmatch(r"/d/(\d{4}-\d{2}-\d{2})/(gm|gn)(\.json)?", path)
+                if offline and ui_json.wants_json(parsed.query, self.headers):
+                    return self.respond_offline_json(offline[1])
+                edition = re.fullmatch(r"/d/(\d{4}-\d{2}-\d{2})/(gm|gn)\.json", path)
                 if edition:
-                    date, kind, suffix = edition.groups()
+                    date, kind = edition.groups()
                     source = app.source(date, kind)
-                    if not suffix:
-                        page = app.page(date, kind, True)
+                    if source.exists() and source.suffix == ".json":
                         return self.respond(
-                            page,
-                            content_type="text/html; charset=utf-8",
-                            compress=b"&quot;csrf&quot;: null" in page,
-                        )
-                    if source.exists() and source.suffix == suffix:
-                        mime = "application/json"
-                        return self.respond(
-                            app.files(date, kind)[f"{kind}{suffix}"],
-                            content_type=mime + "; charset=utf-8",
+                            app.files(date, kind)[f"{kind}.json"],
+                            content_type="application/json; charset=utf-8",
                             compress=True,
                         )
                 shared_media = re.fullmatch(r"/media/([a-f0-9]{64}\.webp)", path)
@@ -3028,6 +2372,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 thumbnail = re.fullmatch(r"/media/thumb-v1/([a-f0-9]{64}\.webp)", path)
                 if thumbnail:
@@ -3037,6 +2382,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 media = re.fullmatch(
                     r"/d/(\d{4}-\d{2}-\d{2})/(media/[a-f0-9]+\.webp)", path
@@ -3053,6 +2399,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             data,
                             content_type="image/webp",
                             cache="private, max-age=31536000, immutable",
+                            owner=ui_json.local_owner_tag(app.runtime),
                         )
                 resource = app.resources.paths.get(path)
                 if resource:
@@ -3083,12 +2430,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            form = (
-                path in ("/api/language", "/api/model", "/api/color-schemes")
-                and self.headers.get("Content-Type", "").split(";")[0]
-                == "application/x-www-form-urlencoded"
-            )
-            if not self.authorized(not form):
+            if not self.authorized(True):
                 return self.respond({"error": "Forbidden"}, 403)
             try:
                 self.select_language()
@@ -3152,40 +2494,13 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     else 20000
                 )
                 if not 0 < length <= limit or (
-                    not form and self.headers.get("Content-Type") != "application/json"
+                    self.headers.get("Content-Type") != "application/json"
                 ):
                     raise ValueError("Invalid input")
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError("Incomplete request")
-                if form:
-                    fields = parse_qs(
-                        raw.decode(), keep_blank_values=True, strict_parsing=True
-                    )
-                    expected = (
-                        {"csrf", "language", "return_to"}
-                        if path == "/api/language"
-                        else {"csrf", "model", "return_to"}
-                    )
-                    if path == "/api/color-schemes":
-                        expected = {"csrf", "day", "night", "return_to"} | (
-                            {"style"} if "style" in fields else set()
-                        )
-                    if set(fields) != expected or any(
-                        len(values) != 1 for values in fields.values()
-                    ):
-                        raise ValueError("Invalid settings form")
-                    body = {key: values[0] for key, values in fields.items()}
-                    if not gateway_key:
-                        origin = f"http://127.0.0.1:{self.server.server_port}"
-                        if self.headers.get(
-                            "Origin"
-                        ) != origin or not secrets.compare_digest(
-                            body["csrf"], app.csrf
-                        ):
-                            return self.respond({"error": "Forbidden"}, 403)
-                else:
-                    body = json.loads(raw)
+                body = json.loads(raw)
                 if path == "/api/release/seen":
                     if (
                         not isinstance(body, dict)
@@ -3197,7 +2512,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         {"version": app.release_seen(body["version"]), "enabled": True}
                     )
                 if path == "/api/language":
-                    if not form and set(body) != {"language"}:
+                    if not isinstance(body, dict) or set(body) != {"language"}:
                         raise ValueError("Invalid language choice")
                     selected = ui.language(body["language"])
                     atomic_text(
@@ -3205,18 +2520,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         json.dumps({"language": selected}) + "\n",
                     )
                     ui.CURRENT.set(selected)
-                    target = body.get("return_to", "/")
-                    if not re.fullmatch(
-                        r"/(?:|chat|schedule|about-me|letters(?:/\d{4}-\d{2}-\d{2})?|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
-                        target,
-                    ):
-                        target = "/"
-                    target = target.removesuffix(".html")
-                    return self.respond(
-                        {"language": selected},
-                        303 if form else 200,
-                        location=target if form else None,
-                    )
+                    return self.respond({"language": selected})
                 if path == "/api/model":
                     return self.respond(
                         {
@@ -3225,25 +2529,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         405,
                     )
                 if path == "/api/color-schemes":
-                    selected = site_colors.validate(
-                        {key: body[key] for key in site_colors.OPTIONS if key in body}
-                        if form
-                        else body
-                    )
+                    selected = site_colors.validate(body)
                     site_colors.write(app.runtime, selected)
                     site_colors.CURRENT.set(selected)
-                    target = body.get("return_to", "/")
-                    if not re.fullmatch(
-                        r"/(?:|chat|schedule|about-me|letters(?:/\d{4}-\d{2}-\d{2})?|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
-                        target,
-                    ):
-                        target = "/"
-                    target = target.removesuffix(".html")
-                    return self.respond(
-                        selected,
-                        303 if form else 200,
-                        location=target if form else None,
-                    )
+                    return self.respond(selected)
                 if path == "/api/generate":
                     requested_at = (
                         self.headers.get("X-GoodMorning-Requested-At")

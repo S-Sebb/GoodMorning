@@ -29,12 +29,10 @@ from goodmorning.web import language as ui
 from goodmorning.web import models as site_models
 from goodmorning.web import rune_app, ui_json
 from goodmorning.web.activity import ACTIVITY_PATH
-from goodmorning.web.activity import panel as activity_panel
 from goodmorning.web.avatar_images import AVATAR_UPLOAD_ROUTE, MAX_AVATAR_BYTES
 from goodmorning.web.briefing_chat import DROPPED_BODY_BYTES
 from goodmorning.web.briefing_reminders import line as reminder_line
 from goodmorning.web.briefing_resources import (
-    ByteCache,
     Resources,
     accepts_gzip,
     favicon_links,
@@ -70,7 +68,7 @@ ASSET_LINKS = (ASSETS / "assetlinks.json").read_bytes()
 # Desk icons arrive as data: URIs inside the stylesheets (briefing_resources.py); scripts and styles stay 'self'.
 POLICY = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 GET_ROUTES = re.compile(
-    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/initialize|/api/schedule|/api/ui/bootstrap|/api/about-me|/api/letters(?:/\d{4}-\d{2}-\d{2})?|/api/offline/(?:gm|gn)|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:briefing\.css|briefing\.js|browser\.js|schedule\.js|schedule\.css|questions\.js|chat\.js|chat\.css|avatar\.js|avatar\.css|location\.js|fonts/(?:(?:ebgaramond-regular|lora-italic|pixelify-sans|silkscreen|jersey-10|fusion-pixel-zh)\.woff2|(?:pixel-fonts-)?OFL\.txt)|icons/(?:(?:desk|todo)-[a-z-]+\.svg|(?:gen-[a-z-]+|desk-person-(?:woman|man|neutral)|app-(?:32|192|512|maskable-512))\.png)|(?:morning-sky(?:-briefing(?:-phone)?)?|first-light|starry-sky|city-lights|grass-block-(?:stone-)?(?:day|night)|picnic-(?:day|night))\.svg|morning-clouds(?:-continuation)?\.webp))"
+    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/initialize|/api/schedule|/api/ui/bootstrap|/api/about-me|/api/letters(?:/\d{4}-\d{2}-\d{2})?|/api/offline/(?:gm|gn)|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:fonts/(?:(?:ebgaramond-regular|lora-italic|pixelify-sans|silkscreen|jersey-10|fusion-pixel-zh)\.woff2|(?:pixel-fonts-)?OFL\.txt)|icons/(?:(?:desk|todo)-[a-z-]+\.svg|(?:gen-[a-z-]+|desk-person-(?:woman|man|neutral)|app-(?:32|192|512|maskable-512))\.png)|(?:first-light|starry-sky|city-lights|grass-block-(?:stone-)?(?:day|night)|picnic-(?:day|night))\.svg|morning-clouds\.webp))"
 )
 POST_ROUTES = re.compile(
     r"(?:/api/notes(?:/sorted)?|/api/schedule/tick|/api/ideas/close|/api/about-me|/api/avatar(?:/upload/(?:day|night|profile))?|/api/location|/api/(?:generate|regenerate)|/api/chat-uploads/[a-f0-9]{32}|/api/chats|/api/chats/[a-f0-9]{32}/(?:messages|seen|settings/[0-9]{1,9}/claim|(?:form|permission)/[A-Za-z0-9_]+/reply)|/api/jobs/[a-f0-9]{32}/(?:recover|(?:form|permission)/[A-Za-z0-9_]+/reply))"
@@ -117,7 +115,7 @@ PUMP_INTERVAL = 5
 REMINDER_REFRESH = 300  # Seconds between reads of each opted-in account's upcoming events or briefings.
 BRIEFING_WINDOW = 3600  # A briefing reminder missed by longer (server down, time just moved earlier) is skipped.
 PAGE_ROUTES = re.compile(
-    r"(?:/|/index\.html|/gm|/gn|/chat|/schedule|/about-me|/letters(?:/\d{4}-\d{2}-\d{2})?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))"
+    r"(?:/|/index\.html|/gm|/gn|/chat|/schedule|/about-me|/initialize|/letters(?:/\d{4}-\d{2}-\d{2})?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))"
 )
 # Briefing pages before clean addresses; each answers with a permanent redirect to its clean one.
 OLD_PAGE = re.compile(r"(/(?:offline/|d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn))\.html")
@@ -228,11 +226,9 @@ class Gateway:
         # Public assets share the viewer's exact registry and CSS fingerprints.
         # They must not fall through the private account route allowlist.
         self.icons = Resources(ASSETS)
-        self.html_cache = ByteCache(8 * 1024 * 1024, 32)
         self.reminders = {}  # account -> (last read, upcoming events)
         self.briefing_checks = {}  # account -> (last read, today's editions and reminder lines)
         self._last_cache_prune = time.monotonic()
-        self.html_lock = threading.RLock()
         self._backends_lock = threading.Lock()
         self._backends_cache = (
             None  # ((st_ino, st_mtime_ns, st_ctime_ns, st_size), dict)
@@ -369,9 +365,6 @@ class Gateway:
             else:
                 forwarded["Content-Type"] = "application/json"
         # Never forward cookies, user-provided proxy headers or credentials.
-        ui_pref = rune_app.parse_ui_cookie(headers.get("Cookie", ""))
-        if ui_pref is not None:
-            forwarded[rune_app.UI_PREF_HEADER] = ui_pref
         if headers.get("If-None-Match"):
             forwarded["If-None-Match"] = headers["If-None-Match"][:256]
         if method in ("GET", "HEAD") and headers.get("Accept"):
@@ -3063,7 +3056,6 @@ def handler_for(gateway):
             etag=None,
             language_cookie=None,
             color_cookie=None,
-            ui_cookie=None,
             app_cookie=None,
             link_cookie=None,
             resource=None,
@@ -3114,15 +3106,7 @@ def handler_for(gateway):
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             self.send_header("Vary", vary or "Accept-Encoding")
-            if csp is not None:
-                policy = csp
-            else:
-                policy = (
-                    POLICY.replace("img-src 'self'", "img-src 'self' blob:")
-                    if mime.startswith("text/html")
-                    and (b'id="chat-config"' in data or b'id="quick-chat"' in data)
-                    else POLICY
-                )
+            policy = csp if csp is not None else POLICY
             self.send_header("Content-Security-Policy", policy)
             self.send_header("X-Content-Type-Options", "nosniff")
             # Native same-origin forms need a non-null Origin for strict CSRF checks.
@@ -3185,11 +3169,6 @@ def handler_for(gateway):
                     + value
                     + "; Path=/; Secure; SameSite=Lax; Max-Age=31536000"
                     + domain,
-                )
-            if ui_cookie is not None:
-                self.send_header(
-                    "Set-Cookie",
-                    rune_app.ui_cookie_header(ui_cookie, secure=True),
                 )
             if app_cookie is not None:
                 # Which app build shows this site, so the page can offer the app's own updates.
@@ -3476,12 +3455,19 @@ def handler_for(gateway):
         def unavailable(self, session=None, host=None, *, pending=False):
             message = BACKEND_PENDING if pending else BACKEND_UNAVAILABLE
             path = urlsplit(self.path).path
+            owner = (
+                hashlib.sha256(
+                    ("offline-owner:" + session["user_id"]).encode()
+                ).hexdigest()[:32]
+                if session and session.get("user_id")
+                else None
+            )
             if (
                 not session
                 or not session.get("user_id")
                 or not PAGE_ROUTES.fullmatch(path)
             ):
-                return self.respond({"error": message}, 503)
+                return self.respond({"error": message}, 503, owner=owner)
             title = (
                 "Secretary setup pending"
                 if pending
@@ -3511,7 +3497,7 @@ def handler_for(gateway):
             data = gateway.icons.rewrite(
                 ui.page(source, session["csrf"], path)
             ).encode()
-            return self.respond(data, 503, "text/html; charset=utf-8")
+            return self.respond(data, 503, "text/html; charset=utf-8", owner=owner)
 
         def maintenance_html(self):
             return self.respond(
@@ -3967,14 +3953,23 @@ def handler_for(gateway):
                         ("offline-owner:" + session["user_id"]).encode()
                     ).hexdigest()[:32]
                     if status != 200:
-                        return self.respond(data, status, owner=owner)
+                        return self.respond(
+                            data,
+                            status,
+                            headers.get("Content-Type", "application/json"),
+                            owner=owner,
+                        )
                     mime = headers.get("Content-Type", "application/json")
                     is_rune_shell = mime.startswith("text/html") and any(
                         k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
                         for k, v in headers.items()
                     )
                     if mime.startswith("text/html") and not is_rune_shell:
-                        data = gateway.icons.rewrite(data.decode()).encode()
+                        return self.respond(
+                            {"error": "GoodMorning web bundle is not available."},
+                            503,
+                            owner=owner,
+                        )
                     tag = '"' + hashlib.sha256(owner.encode() + data).hexdigest() + '"'
                     if (
                         bool(data)
@@ -4002,20 +3997,13 @@ def handler_for(gateway):
                 )
                 if status >= 500 and PAGE_ROUTES.fullmatch(path):
                     return self.unavailable(session, host)
-                explicit_ui = (
-                    rune_app.parse_ui_query(urlsplit(self.path).query)
-                    if (
-                        PAGE_ROUTES.fullmatch(path)
-                        and not path.startswith("/offline/")
-                        and 200 <= status < 400
-                    )
-                    else None
-                )
                 mime = headers.get("Content-Type", "application/json")
-                if mime.startswith("text/html") and any(
-                    k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
-                    for k, v in headers.items()
-                ):
+                if mime.startswith("text/html"):
+                    if not any(
+                        k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
+                        for k, v in headers.items()
+                    ):
+                        return self.unavailable(session, host)
                     text = data.decode()
                     csrf_val = "" if path.startswith("/offline/") else session["csrf"]
                     text = re.sub(
@@ -4024,67 +4012,18 @@ def handler_for(gateway):
                         text,
                         count=1,
                     )
+                    nav_owner = hashlib.sha256(
+                        ("offline-owner:" + session["user_id"]).encode()
+                    ).hexdigest()[:32]
                     return self.respond(
                         text.encode(),
                         status,
                         mime,
                         cache="no-store",
                         vary="Accept-Encoding, Cookie",
+                        owner=nav_owner,
                         csp=rune_app.RUNE_SHELL_CSP,
-                        ui_cookie=explicit_ui,
                     )
-                if mime.startswith("text/html"):
-                    cache_key = (
-                        session["user_id"],
-                        host,
-                        self.path,
-                        ui.current(),
-                        tuple(site_colors.current().items()),
-                        session["csrf"],
-                        VERSION,
-                        hashlib.sha256(data).digest(),
-                    )
-                    with gateway.html_lock:
-                        cached = gateway.html_cache.get(cache_key)
-                    if cached is not None:
-                        return self.respond(cached, status, mime, ui_cookie=explicit_ui)
-                    # Replace backend-wide CSRF with the authenticated session's CSRF.
-                    text = data.decode()
-                    text = re.sub(
-                        r"(&quot;csrf&quot;:\s*&quot;)[A-Za-z0-9_-]{43}(&quot;)",
-                        r"\g<1>" + session["csrf"] + r"\g<2>",
-                        text,
-                    )
-                    # A public, non-authorizing namespace changes with every login.
-                    scope = hashlib.sha256(
-                        ("chat-workspace:" + session["csrf"]).encode()
-                    ).hexdigest()
-                    text = re.sub(
-                        r"(&quot;workspaceScope&quot;:\s*&quot;)[a-f0-9]{64}(&quot;)",
-                        r"\g<1>" + scope + r"\g<2>",
-                        text,
-                    )
-                    controls = (
-                        '<nav class="account-tools" aria-label="Account"><a href="/password">Change password</a><button id="sign-out" data-csrf="'
-                        + session["csrf"]
-                        + '">Sign out</button></nav><script src="/auth.js" defer></script><script src="/app.js" defer></script>'
-                    )
-                    text = text.replace(
-                        "</head>",
-                        '<link rel="manifest" href="/manifest.webmanifest"></head>',
-                        1,
-                    )
-                    data = text.replace("</body>", controls + "</body>").encode()
-                    data = gateway.icons.rewrite(
-                        ui.page(
-                            activity_panel(data.decode(), gateway.hosts),
-                            session["csrf"],
-                            self.path,
-                        )
-                    ).encode()
-                    if status == 200:
-                        with gateway.html_lock:
-                            gateway.html_cache.put(cache_key, data, len(data))
                 # Personal pages/media never enter durable browser or shared proxy caches;
                 # read-only JSON APIs with owner-scoped weak ETags preserve `private, no-cache`
                 # and `Vary: ..., Cookie` so conditional 304 revalidation works through the gateway.
@@ -4109,6 +4048,13 @@ def handler_for(gateway):
                     vary_header = ", ".join(vary_tokens)
                 else:
                     vary_header = headers.get("Vary")
+                proxy_owner = (
+                    None
+                    if static
+                    else hashlib.sha256(
+                        ("offline-owner:" + session["user_id"]).encode()
+                    ).hexdigest()[:32]
+                )
                 return self.respond(
                     data,
                     status,
@@ -4117,7 +4063,7 @@ def handler_for(gateway):
                     if (static or private_revalidated_json) and backend_cache
                     else "no-store",
                     etag=backend_etag if (static or private_revalidated_json) else None,
-                    ui_cookie=explicit_ui if mime.startswith("text/html") else None,
+                    owner=proxy_owner,
                     vary=vary_header,
                 )
             except Limited as error:

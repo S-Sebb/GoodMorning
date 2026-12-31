@@ -147,51 +147,18 @@ class Resources:
                 **PIXEL_SCENES,
                 "fonts/ebgaramond-regular.woff2": "font/woff2",
                 "fonts/lora-italic.woff2": "font/woff2",
-                "briefing.css": "text/css",
                 "pixel.css": "text/css",
-                "briefing.js": "text/javascript",
-                "browser.js": "text/javascript",
-                "scroll-rails.js": "text/javascript",
-                "scroll-rails.css": "text/css",
-                "letters.js": "text/javascript",
-                "about-me.js": "text/javascript",
-                "about-me.css": "text/css",
-                "questions.js": "text/javascript",
-                "chat.js": "text/javascript",
-                "chat-settings.js": "text/javascript",
-                "chat.css": "text/css",
                 "language.js": "text/javascript",
                 "network.js": "text/javascript",
-                "page-bar.js": "text/javascript",
                 "auth.js": "text/javascript",
                 "auth.css": "text/css",
-                "activity.js": "text/javascript",
-                "activity.css": "text/css",
-                "quick-chat.js": "text/javascript",
-                "quick-chat.css": "text/css",
-                "idea-cards.js": "text/javascript",
-                "schedule.js": "text/javascript",
-                "schedule-mode.js": "text/javascript",
-                "schedule.css": "text/css",
-                "marked.js": "text/javascript",
-                "markdown.js": "text/javascript",
                 "starry-sky.svg": "image/svg+xml",
-                "morning-sky.svg": "image/svg+xml",
-                "morning-sky-briefing.svg": "image/svg+xml",
-                "morning-sky-briefing-phone.svg": "image/svg+xml",
                 "city-lights.svg": "image/svg+xml",
                 "morning-clouds.webp": "image/webp",
                 "first-light.svg": "image/svg+xml",
-                "morning-clouds-continuation.webp": "image/webp",
                 "color-schemes.js": "text/javascript",
                 "color-schemes.css": "text/css",
-                "update.js": "text/javascript",
-                "update.css": "text/css",
-                "avatar.js": "text/javascript",
-                "avatar.css": "text/css",
-                "location.js": "text/javascript",
                 "maintenance.css": "text/css",
-                "app.js": "text/javascript",
                 "sw.js": "text/javascript",
                 "manifest.webmanifest": "application/manifest+json",
                 **{
@@ -232,14 +199,8 @@ class Resources:
                     + json.dumps(CATALOG, ensure_ascii=False, separators=(",", ":"))
                     + ";\n"
                 ).encode() + data
-            if name == "briefing.css":
-                data = data.replace(
-                    b"fonts/lora-italic.woff2",
-                    self.urls["fonts/lora-italic.woff2"].encode(),
-                )
             if mime == "text/css":
-                # Desk icons travel inside the render-blocking stylesheet: a separate fetch per icon, behind the
-                # service worker on every navigation, let pages paint their page bar before the icons arrived.
+                # Desk icons travel inside the render-blocking stylesheet.
                 for icon in DESK_ICON_TYPES:
                     if icon in self.urls:
                         resource = self.paths[self.urls[icon]]
@@ -263,12 +224,8 @@ class Resources:
                 for sky in (
                     "starry-sky.svg",
                     "city-lights.svg",
-                    "morning-sky.svg",
-                    "morning-sky-briefing.svg",
-                    "morning-sky-briefing-phone.svg",
                     "morning-clouds.webp",
                     "first-light.svg",
-                    "morning-clouds-continuation.webp",
                 ):
                     if sky in self.urls:
                         data = data.replace(

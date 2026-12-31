@@ -173,25 +173,31 @@ class StreamTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
 
     def test_idempotent_publication_does_not_advance(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
-        revision = self.app.preview(self.identifier)["revision"]
+        revision = ui_json.preview_json(self.app, self.identifier)["revision"]
         publish(self.root, self.identifier, deepcopy(self.document))
         self.assertEqual(load(self.target)["outcomes"], ["ready"])
-        self.assertEqual(self.app.preview(self.identifier)["revision"], revision)
+        self.assertEqual(
+            ui_json.preview_json(self.app, self.identifier)["revision"], revision
+        )
 
     def test_image_manifest_changes_preview_revision_without_changing_published_text(
         self,
     ):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
         self.append(self.news)
         before = self.target.read_bytes()
-        preview = self.app.preview(self.identifier)
+        preview = ui_json.preview_json(self.app, self.identifier)
         cache = self.root / "browser-images/2026-10-10"
         cache.mkdir(parents=True)
         (cache / "manifest.json").write_text("{}")
-        updated = self.app.preview(self.identifier, 0)
+        updated = ui_json.preview_json(self.app, self.identifier, 0)
         self.assertNotEqual(updated["revision"], preview["revision"])
         self.assertNotEqual(updated["image_revision"], preview["image_revision"])
         self.assertEqual(
@@ -200,12 +206,14 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), before)
 
     def test_published_image_urls_are_root_relative_on_all_preview_routes(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
         self.append(self.news)
         url = native.news_urls(load(self.target)["document"])[0]
         with patch(
-            "goodmorning.web.briefing_server.cached_previews",
+            "goodmorning.web.ui_json.cached_previews",
             return_value=(
                 {
                     url: {
@@ -217,23 +225,38 @@ class StreamTests(unittest.TestCase):
                 {},
             ),
         ):
-            self.assertIn(
-                'src="/media/' + "a" * 64 + '.webp"',
-                str(self.app.preview(self.identifier)),
+            preview = ui_json.preview_json(self.app, self.identifier)
+            self.assertEqual(
+                preview["changes"][1]["section"]["blocks"][0]["stories"][0]["image"][
+                    "src"
+                ],
+                "/media/" + "a" * 64 + ".webp",
             )
 
     def test_partial_is_readable_while_waiting_and_stopped_not_ready(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
         self.chamber.forms = []  # A saved question would keep waiting after the engine stops.
         self.assertEqual(self.app.status(self.identifier)["state"], "waiting")
-        self.assertIn("14°C", self.app.preview(self.identifier)["changes"][0]["html"])
+        self.assertIn(
+            "14°C",
+            json.dumps(
+                ui_json.preview_json(self.app, self.identifier)["changes"][0][
+                    "section"
+                ],
+                ensure_ascii=False,
+            ),
+        )
         self.chamber.idle()
         self.assertEqual(self.app.status(self.identifier)["state"], "stopped")
         self.assertTrue(self.target.exists())
         self.assertFalse(native.source_path(self.root, "2026-10-10", "gm").exists())
 
     def test_upstream_outage_keeps_preview_available_after_refresh(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
 
@@ -245,51 +268,74 @@ class StreamTests(unittest.TestCase):
         result = app.status(self.identifier)
         self.assertEqual(result["state"], "uncertain")
         self.assertIn("preview_revision", result)
-        self.assertIn("14°C", app.preview(self.identifier)["changes"][0]["html"])
-        self.assertEqual(self.chamber.calls, [])
+        self.assertIn(
+            "14°C",
+            json.dumps(
+                ui_json.preview_json(app, self.identifier)["changes"][0]["section"],
+                ensure_ascii=False,
+            ),
+        )
+        self.assertFalse(
+            any(action == "session.create" for action, _ in self.chamber.calls)
+        )
 
     def test_incremental_payload_does_not_retransfer_completed_sections(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
-        first = self.app.preview(self.identifier)
+        first = ui_json.preview_json(self.app, self.identifier)
         self.assertIn("sections", first)
         self.append(self.news)
-        second = self.app.preview(self.identifier, after=1)
+        second = ui_json.preview_json(self.app, self.identifier, after=1)
         self.assertNotIn("sections", second)
         self.assertEqual([item["index"] for item in second["changes"]], [1])
         self.assertNotIn("14°C", json.dumps(second, ensure_ascii=False))
-        self.assertEqual(self.app.preview(self.identifier, after=2)["changes"], [])
+        self.assertEqual(
+            ui_json.preview_json(self.app, self.identifier, after=2)["changes"], []
+        )
         with self.assertRaises(ValueError):
-            self.app.preview(self.identifier, after=4)
+            ui_json.preview_json(self.app, self.identifier, after=4)
 
     def test_refresh_and_rollover_restore_owned_preview_without_new_session(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(self.weather)
         app = BrowserApp(
             self.root, self.chamber, now=lambda: datetime(2026, 10, 11, 12, tzinfo=UTC)
         )
-        self.assertEqual(app.preview(self.identifier)["changes"][0]["state"], "ready")
-        self.assertIn("generation-desk", app.page("2026-10-10", "gm", True).decode())
-        self.assertNotIn('id="generate"', app.page("2026-10-10", "gm", True).decode())
-        self.assertEqual(self.chamber.calls, [])
+        self.assertEqual(
+            ui_json.preview_json(app, self.identifier)["changes"][0]["state"], "ready"
+        )
+        edition = ui_json.edition_json(app, "2026-10-10", "gm")
+        self.assertTrue(edition["missing"])
+        self.assertFalse(edition["can_generate"])
+        self.assertEqual(edition["job"], self.identifier)
+        self.assertFalse(
+            any(action == "session.create" for action, _ in self.chamber.calls)
+        )
 
     def test_multiple_same_type_translated_sections_keep_their_own_titles(self):
+        from goodmorning.web import ui_json
+
         self.plan = [["news", "昨日新闻"], ["news", "今日最新"]]
         self.initialize()
         for title, note in [("昨日新闻", "第一条评述"), ("今日最新", "第二条评述")]:
             self.append(["news", [["p", "材料缺失，需要保留说明。"]], note, title])
-        changes = self.app.preview(self.identifier)["changes"]
-        # Notes are no longer shown (#372); each section keeps its own title.
-        self.assertIn("昨日新闻", changes[0]["html"])
-        self.assertIn("今日最新", changes[1]["html"])
-        self.assertNotIn("第一条评述", changes[0]["html"])
+        changes = ui_json.preview_json(self.app, self.identifier)["changes"]
+        self.assertEqual(changes[0]["section"]["title"], "昨日新闻")
+        self.assertEqual(changes[1]["section"]["title"], "今日最新")
 
-    def test_escaped_agent_text_and_no_automatic_publisher_fetch(self):
+    def test_agent_text_stays_plain_data_with_no_automatic_publisher_fetch(self):
+        from goodmorning.web import ui_json
+
         self.initialize()
         self.append(["weather", [["p", "<script>alert(1)</script>"]], "<img src=x>"])
-        markup = self.app.preview(self.identifier)["changes"][0]["html"]
-        self.assertIn("&lt;script&gt;", markup)
-        self.assertNotIn("<script>", markup)
+        section = ui_json.preview_json(self.app, self.identifier)["changes"][0][
+            "section"
+        ]
+        self.assertEqual(section["blocks"][0]["text"], "<script>alert(1)</script>")
         self.assertFalse((self.root / "browser-images").exists())
 
     def test_symlinks_unknown_jobs_and_malformed_checkpoints_are_preserved(self):

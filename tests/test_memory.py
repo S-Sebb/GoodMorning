@@ -1,6 +1,5 @@
 """Secretary memory: the note's revision-checked store, its chat marker, chat preparation, briefings and the About me page."""
 
-import html
 import json
 import os
 import sys
@@ -658,17 +657,25 @@ class AboutMeMemoryTests(unittest.TestCase):
         return about_me.save(self.app, {"field": field, "value": value})
 
     def test_the_page_shows_the_note_part_by_part(self):
-        page = about_me.page(self.app).decode()
-        section = page[page.index('id="about-memory"') : page.index('id="about-news"')]
-        self.assertLess(
-            section.index("You have a dog, Mochi."),
-            section.index("Training for a marathon."),
+        from goodmorning.web import ui_json
+
+        data = ui_json.about_me_json(self.app)
+        mem = data["memory"]
+        self.assertTrue(mem["enabled"])
+        parts = {p["key"]: p["value"] for p in mem["parts"]}
+        self.assertEqual(parts["life"], "You have a dog, Mochi.")
+        self.assertEqual(parts["lately"], "Training for a marathon.")
+        multiline_fields = [
+            f
+            for f in data["fields"]
+            if f["section"] == "memory" and f["kind"] == "multiline"
+        ]
+        self.assertEqual(len(multiline_fields), 3)
+        self.assertTrue(
+            any(
+                f["field"] == "memory" and f["kind"] == "switch" for f in data["fields"]
+            )
         )
-        self.assertIn("What I remember about you", section)
-        self.assertIn("has learned from your chats, check-ins and plans", section)
-        self.assertNotIn("Forget everything", section)
-        self.assertIn('data-switch="memory"', section)
-        self.assertEqual(section.count("data-multiline"), 3)
 
     def test_edit_forget_and_switch_off_from_the_page(self):
         self.assertEqual(
@@ -710,22 +717,20 @@ class AboutMeMemoryTests(unittest.TestCase):
         memory.change(
             self.root, 3, note={"projects": {"Atlas": "Your comparison study."}}
         )
-        page = html.unescape(about_me.page(self.app).decode())
-        section = page[page.index('id="about-memory"') : page.index('id="about-news"')]
-        self.assertIn('data-revision="4"', section)
-        self.assertLess(
-            section.index("Training for a marathon."), section.index("Project: Atlas")
-        )
-        self.assertLess(
-            section.index("Project: Atlas"), section.index("Project: Boreal")
-        )
-        self.assertLess(section.index("Project: Boreal"), section.index("New project"))
-        self.assertIn("2 open to-dos", section)
-        self.assertIn("Tell your secretary about it, or save a to-do for it.", section)
-        self.assertEqual(section.count('class="about-forget"'), 2)
-        work = page[page.index('id="about-work"') : page.index('id="about-memory"')]
-        self.assertIn("Project areas", work)
-        self.assertNotIn("Linked projects", page)
+        from goodmorning.web import ui_json
+
+        data = ui_json.about_me_json(self.app)
+        mem = data["memory"]
+        self.assertEqual(mem["revision"], 4)
+        self.assertEqual([p["name"] for p in mem["projects"]], ["Atlas", "Boreal"])
+        self.assertEqual(mem["projects"][0]["note"], "Your comparison study.")
+        self.assertEqual(mem["projects"][0]["open_todos"], 2)
+        self.assertEqual(mem["projects"][1]["open_todos"], 1)
+        proj_fields = [f for f in data["fields"] if f.get("forgettable")]
+        self.assertEqual(len(proj_fields), 2)
+        work_labels = [f["label"] for f in data["fields"] if f["section"] == "work"]
+        self.assertIn("Project areas", work_labels)
+        self.assertNotIn("Linked projects", work_labels)
         with self.assertRaisesRegex(about_me.Invalid, "just changed this"):
             about_me.save(
                 self.app, {"field": "project:Atlas", "value": "Old tab.", "revision": 3}

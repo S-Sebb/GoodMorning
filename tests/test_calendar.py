@@ -772,7 +772,7 @@ class StoreTests(unittest.TestCase):
         from goodmorning.records.inbox_store import InboxStore, initialize
         from goodmorning.records.task_store import TaskStore
         from goodmorning.web.briefing_server import BrowserApp
-        from goodmorning.web.schedule import compact, day_event, event_card, saved_week
+        from goodmorning.web.schedule import compact, saved_day, saved_week
 
         root = Path(self.tmp.name)
         initialize(root)
@@ -958,15 +958,15 @@ class StoreTests(unittest.TestCase):
                 )
                 self.assertEqual(by_day_w["2026-12-16"], ["Two-day retreat"])
 
-                card_html = event_card(by_subj["Shanghai Dec 15"], "2026-12-15", zone)
-                self.assertIn("All day", card_html)
-                day_ev = day_event(
-                    by_subj["Shanghai Dec 15"],
-                    "2026-12-15",
-                    zone,
-                    datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+                day_w = saved_day(
+                    root, zone, datetime(2026, 12, 15, 12, 0, tzinfo=UTC), 0
                 )
-                self.assertEqual(day_ev["state"], "all-day")
+                sh_day = next(
+                    e
+                    for e in day_w["days"][0]["events"]
+                    if e["subject"] == "Shanghai Dec 15"
+                )
+                self.assertTrue(sh_day["all_day"])
 
                 app = BrowserApp(
                     root, now=lambda: datetime(2026, 12, 14, 15, 0, tzinfo=UTC)

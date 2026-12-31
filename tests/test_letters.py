@@ -16,7 +16,6 @@ from unittest.mock import patch
 from support import TEMP_ROOT, offline_provider_reads
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings.briefing_job import act, default_plan
 from goodmorning.briefings.briefing_preflight import answer
 from goodmorning.briefings.briefing_preflight import initialize as preflight
@@ -373,11 +372,13 @@ class LetterTests(unittest.TestCase):
         self.assertEqual(
             document["sections"][-1], ["letter", [["letter", WEEK, [5, 2, 1]]]]
         )
-        card = native.render_block(document["sections"][-1][1][0], {}, SUNDAY)
-        self.assertIn('href="/letters/2026-10-19"', card)
-        self.assertIn(
-            "5 things finished · 2 habits kept going · 1 new idea", visible(card)
-        )
+        from goodmorning.web import ui_json
+
+        card = ui_json._letter_block(document["sections"][-1][1][0], SUNDAY)
+        self.assertEqual(card["href"], "/letters/2026-10-19")
+        self.assertTrue(card["available"])
+        self.assertFalse(card["is_previous_week"])
+        self.assertEqual(card["counts"], {"finished": 5, "habits": 2, "ideas": 1})
 
         # The week is not over yet: later records join the letter once it ends at 04:00 on Monday.
         idea(self.root, "An idea after midnight", "2026-10-26T01:30:00+08:00")
@@ -410,9 +411,11 @@ class LetterTests(unittest.TestCase):
             preview["document"]["sections"][-1], ["letter", [["letter", WEEK, None]]]
         )
         self.assertIsNone(letters.load(self.root, WEEK))
-        self.assertIn(
-            "couldn’t be written", native.render_block(["letter", WEEK, None], {})
-        )
+        from goodmorning.web import ui_json
+
+        card = ui_json._letter_block(["letter", WEEK, None], SUNDAY)
+        self.assertFalse(card["available"])
+        self.assertIsNone(card["counts"])
 
     def test_other_days_carry_no_letter_for_a_new_account_and_the_user_can_turn_it_off(
         self,
@@ -462,12 +465,15 @@ class LetterTests(unittest.TestCase):
         self.step("publish", {"position": 5, "letter": WORDS})
         # Written after its week ended, the letter is complete at once.
         self.assertNotIn("open", letters.load(self.root, WEEK))
-        card = visible(native.render_block(["letter", WEEK, [5, 2, 1]], {}, MONDAY))
-        self.assertIn("Last week’s letter is in your book.", card)
-        self.assertIn(
-            "Last week’s letter couldn’t be written this time.",
-            visible(native.render_block(["letter", WEEK, None], {}, MONDAY)),
-        )
+        from goodmorning.web import ui_json
+
+        card = ui_json._letter_block(["letter", WEEK, [5, 2, 1]], MONDAY)
+        self.assertTrue(card["available"])
+        self.assertTrue(card["is_previous_week"])
+        self.assertEqual(card["counts"], {"finished": 5, "habits": 2, "ideas": 1})
+        missing = ui_json._letter_block(["letter", WEEK, None], MONDAY)
+        self.assertFalse(missing["available"])
+        self.assertTrue(missing["is_previous_week"])
         # Once written, later briefings that week carry none; a morning plan ends with it when one is due.
         self.assertIsNone(letters.due(self.root, "2026-10-27", "gm"))
         context = {
@@ -544,13 +550,13 @@ class LetterTests(unittest.TestCase):
         )
 
     def test_the_letters_page_opens_the_newest_letter_with_a_wheel_of_weeks(self):
+        from goodmorning.web import ui_json
+
         app = BrowserApp(self.root, now=lambda: NIGHT)
-        empty = pages.page(app).decode()
-        card = re.search(r'<section class="letters-empty">(.*?)</section>', empty)[1]
-        self.assertEqual(
-            card.count("<p"), 1
-        )  # One sentence under the envelope; the tab names the page.
-        self.assertIn("Sunday’s evening briefing", visible(card))
+        empty = ui_json.letters_json(app)
+        self.assertTrue(empty["enabled"])
+        self.assertIsNone(empty["letter"])
+        self.assertEqual(empty["weeks"], [])
         letters.save(
             self.root,
             "2026-10-12",
@@ -559,44 +565,42 @@ class LetterTests(unittest.TestCase):
             SUNDAY,
         )
         letters.save(self.root, WEEK, WORDS, "en", SUNDAY)
-        newest = pages.page(app).decode()
-        wheel = visible(re.search(r'<nav class="letter-wheel".*?</nav>', newest)[0])
+        newest = ui_json.letters_json(app)
         self.assertEqual(
-            wheel,
-            "Fourth week of October Oct 19 – 25 Latest Third week of October Oct 12 – 18",
+            [(w["name"], w["range"], w["latest"]) for w in newest["weeks"]],
+            [
+                ("Fourth week of October", "Oct 19 – 25", True),
+                ("Third week of October", "Oct 12 – 18", False),
+            ],
         )
-        self.assertIn('<a href="/letters/2026-10-19" aria-current="page">', newest)
-        self.assertIn(
-            "Weekly letter Fourth week of October Oct 19 – 25", visible(newest)
-        )
-        letter = visible(newest)
+        letter = newest["letter"]
+        self.assertEqual((letter["week"], letter["number"]), (WEEK, 2))
+        self.assertEqual(letter["opening"], WORDS["opening"])
+        self.assertEqual(letter["signoff"], WORDS["signoff"])
+        serialized = json.dumps(letter, ensure_ascii=False)
         for text in (
-            "No. 2",
-            "Latest",
-            WORDS["opening"],
             "Thesis",
             "Draft chapter 2 outline",
-            "Water the plants ×3",
-            "Stretching 4 times this week 3 weeks in a row",
-            "Reading 1 time this week",
+            "Water the plants",
+            "Stretching",
+            "Reading",
             "Try a weekly review with Mia",
-            "10:00 Group meeting",
-            "All day Day out",
-            "Due Submit abstract",
-            "4 tasks planned across the week",
-            WORDS["signoff"],
+            "Group meeting",
+            "Day out",
+            "Submit abstract",
         ):
-            self.assertIn(text, letter)
-        self.assertNotIn("Running", letter)
-        earlier = visible(pages.page(app, "2026-10-12").decode())
-        self.assertIn("No. 1", earlier)
-        self.assertIn("An earlier week.", earlier)
+            self.assertIn(text, serialized)
+        self.assertEqual(letter["next"]["planned"], 4)
+        self.assertNotIn("Running", serialized)
+        earlier = ui_json.letters_json(app, "2026-10-12")["letter"]
+        self.assertEqual(earlier["number"], 1)
+        self.assertEqual(earlier["opening"], "An earlier week.")
         with self.assertRaises(ValueError):
-            pages.page(app, "2026-10-05")
+            ui_json.letters_json(app, "2026-10-05")
         (self.root / "profile.md").write_text(
             (self.root / "profile.md").read_text() + 'weekly_letter: "false"\n'
         )
-        self.assertIn("Weekly letters are turned off", pages.page(app).decode())
+        self.assertFalse(ui_json.letters_json(app)["enabled"])
         for path in ("/letters", "/letters/2026-10-19"):
             self.assertTrue(GET_ROUTES.fullmatch(path) and PAGE_ROUTES.fullmatch(path))
 

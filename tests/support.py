@@ -1,6 +1,5 @@
 """Shared synthetic fixtures; never a personal secretary runtime."""
 
-import html
 import json
 import os
 import re
@@ -19,15 +18,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
-# Legacy HTML unit tests expect classic HTML even when a local or release-staged
-# `rust/web-dist/app` WASM bundle exists on disk. Rune-specific tests clear or override `GM_UI`.
-os.environ.setdefault("GM_UI", "legacy")
+from goodmorning.briefings import briefing_document as _native
 from goodmorning.security.briefing_accounts import (
     REMEMBER_SECONDS,
     SESSION_SECONDS,
     Accounts,
 )
 from goodmorning.security.briefing_gateway import Gateway, handler_for
+from goodmorning.web import rune_app
 from goodmorning.web.briefing_server import Chamber, serve_live
 
 # yanglab16 keeps this project's scratch on its local SSD: its ~/scratch is on
@@ -42,6 +40,137 @@ TEMP_ROOT = os.environ.get("GM_TEST_TMPDIR") or str(
     ).resolve()
 )
 Path(TEMP_ROOT).mkdir(parents=True, exist_ok=True)
+
+
+def ensure_synthetic_rune_dist():
+    """Creates a minimal synthetic `GM_RUNE_APP_DIR` fixture when no built dist exists on disk."""
+    if rune_app.dist_available():
+        return rune_app.dist_dir()
+    dist = Path(TEMP_ROOT) / "synthetic-rune-app"
+    bundle_hash = "0123456789abcdef"
+    bundle = dist / bundle_hash
+    bundle.mkdir(parents=True, exist_ok=True)
+    if not (dist / "index.html").is_file():
+        template = (
+            TESTS.parent / "rust" / "crates" / "gm_web" / "web" / "index.html"
+        ).read_text(encoding="utf-8")
+        rendered = (
+            template.replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
+            .replace("__GM_WASM_BIN__", f"{bundle_hash}/gm_web_bg.wasm")
+            .replace("__GM_BRIDGE_JS__", f"{bundle_hash}/gm_web_bridge.js")
+            .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
+        )
+        (dist / "index.html").write_text(rendered, encoding="utf-8")
+    for rel, content in (
+        ("gm_web.js", b"export default async function init() {}\n"),
+        ("gm_web_bg.wasm", b"\x00asm\x01\x00\x00\x00"),
+        ("gm_web_bridge.js", b"// synthetic bridge\n"),
+        ("gm_web_shell.css", b"body{margin:0}\n"),
+    ):
+        target = bundle / rel
+        if not target.is_file():
+            target.write_bytes(content)
+    if not (dist / "manifest.json").is_file():
+        (dist / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "bundle_hash": bundle_hash,
+                    "assets": {
+                        "gm_web.js": f"{bundle_hash}/gm_web.js",
+                        "gm_web_bg.wasm": f"{bundle_hash}/gm_web_bg.wasm",
+                        "gm_web_bridge.js": f"{bundle_hash}/gm_web_bridge.js",
+                        "gm_web_shell.css": f"{bundle_hash}/gm_web_shell.css",
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    os.environ["GM_RUNE_APP_DIR"] = str(dist)
+    return dist
+
+
+ensure_synthetic_rune_dist()
+
+GM = _native.encode(
+    {
+        "v": 1,
+        "greeting": "Good morning",
+        "opening": "Make room for today.",
+        "sections": [
+            [
+                "weather",
+                [
+                    [
+                        "weather",
+                        [
+                            ["temperature", "14°C", "Cool."],
+                            ["precipitation", "0%", "No rain."],
+                            ["air", "31", "Good air."],
+                        ],
+                    ]
+                ],
+            ],
+            [
+                "news",
+                [
+                    [
+                        "news",
+                        "World",
+                        [
+                            [
+                                "A complete story.",
+                                "A full summary.",
+                                [["Source", "https://example.org/story?a=1&b=2"]],
+                            ]
+                        ],
+                    ]
+                ],
+            ],
+            [
+                "schedule",
+                [
+                    [
+                        "agenda",
+                        [
+                            [
+                                "2026-10-10",
+                                "09:00–11:00",
+                                "Teaching",
+                                "Room A",
+                                "Bring notes",
+                            ]
+                        ],
+                    ]
+                ],
+            ],
+            [
+                "must-do",
+                [
+                    [
+                        "tasks",
+                        [
+                            ["open", "Ranking", "Due tomorrow."],
+                            ["done", "Confirmed task.", "User confirmed."],
+                        ],
+                    ]
+                ],
+            ],
+        ],
+        "closing": "A warm closing.",
+    }
+)
+GN = _native.encode(
+    {
+        "v": 1,
+        "greeting": "Good evening.",
+        "opening": "Keep the evening clear.",
+        "sections": [
+            ["today", [["p", "Progress unreported."]]],
+            ["tomorrow", [["p", "Sunday is clear."]]],
+        ],
+    }
+)
 
 
 def returning_viewer(runtime):
@@ -406,14 +535,28 @@ class GatewayFixture(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(b'{"job":null}')
                     return
+                lang = self.headers.get("X-GoodMorning-Language", "en")
+                style = self.headers.get("X-GoodMorning-Style", "soft")
+                day_scheme = self.headers.get("X-GoodMorning-Day-Scheme", "morning-sky")
+                night_scheme = self.headers.get("X-GoodMorning-Night-Scheme", "starry")
+                manifest = (
+                    ""
+                    if self.path.startswith("/offline/")
+                    else '<link rel="manifest" href="/manifest.webmanifest" />'
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
+                self.send_header(rune_app.RUNE_SHELL_HEADER, "1")
                 self.end_headers()
                 self.wfile.write(
                     (
-                        '<head></head><body><div data-config="{&quot;csrf&quot;: &quot;'
+                        f'<!doctype html><html lang="{lang}" data-gm-rune-shell="1" '
+                        f'data-style="{style}" data-day-scheme="{day_scheme}" '
+                        f'data-night-scheme="{night_scheme}"><head>'
+                        f"{manifest}"
+                        '<meta name="briefing-csrf" content="'
                         + ("a" * 43)
-                        + '&quot;}"></div>Alice private record</body>'
+                        + '"></head><body>Alice private record</body></html>'
                     ).encode()
                 )
 
@@ -531,7 +674,6 @@ class HTTPFixture(unittest.TestCase):
         )
         (self.root / "daily").mkdir()
         env = dict(os.environ)
-        env.setdefault("GM_UI", "legacy")
         self.process = subprocess.Popen(
             [
                 sys.executable,
@@ -548,11 +690,10 @@ class HTTPFixture(unittest.TestCase):
             self.process.stdout.readline().strip().removeprefix("Private live viewer: ")
         )
         self.addCleanup(self.stop)
-        with urlopen(self.address + "/gm") as response:
-            page = response.read().decode()
-        config = json.loads(html.unescape(re.search(r'data-config="([^"]+)"', page)[1]))
-        self.csrf = config["csrf"]
-        self.date = config["date"]
+        with urlopen(self.address + "/api/ui/bootstrap?page=gm") as response:
+            bootstrap = json.load(response)
+        self.csrf = bootstrap["csrf"]
+        self.date = bootstrap["today"]
 
     def stop(self):
         self.process.terminate()

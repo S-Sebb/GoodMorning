@@ -19,8 +19,9 @@ from goodmorning.records import routing
 from goodmorning.records.inbox_store import initialize
 from goodmorning.setup_check import profile_status
 from goodmorning.web import language as ui
+from goodmorning.web import ui_json
 from goodmorning.web.briefing_server import BrowserApp
-from goodmorning.web.schedule import saved_week, snapshot
+from goodmorning.web.schedule import saved_week
 
 NOW = datetime(2026, 10, 13, 12, tzinfo=UTC)
 
@@ -171,18 +172,28 @@ class DisplayTests(unittest.TestCase):
         )
         self.assertEqual(sum(len(day["events"]) for day in week["days"]), 0)
         app = BrowserApp(self.root, now=lambda: NOW)
-        markup = snapshot(app, -2)["view"]
-        self.assertIn(
-            '<p class="schedule-holiday is-holiday" data-content>National Day</p>',
-            markup,
+        view = ui_json.schedule_json(app, -2)
+        self.assertEqual(
+            view["days"][3]["holidays"], [{"kind": "holiday", "title": "National Day"}]
         )
-        self.assertIn(
-            '<dt><bdi lang="en" data-ui-text="Events">Events</bdi></dt><dd>0</dd>',
-            markup,
-        )
+        self.assertEqual(view["totals"]["events"], 0)
         ui.CURRENT.set("zh-CN")
-        self.assertIn("国庆节", snapshot(app, -2)["view"])
-        self.assertIn("国庆调休上班", snapshot(app, -1)["view"])  # 10 October.
+        self.assertIn(
+            "国庆节",
+            [
+                h["title"]
+                for d in ui_json.schedule_json(app, -2)["days"]
+                for h in d["holidays"]
+            ],
+        )
+        self.assertIn(
+            "国庆调休上班",
+            [
+                h["title"]
+                for d in ui_json.schedule_json(app, -1)["days"]
+                for h in d["holidays"]
+            ],
+        )  # 10 October.
 
     def test_several_regions_name_theirs_and_a_bad_setting_shows_a_notice(self):
         self.profile("CN, US")

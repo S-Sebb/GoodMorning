@@ -1,4 +1,4 @@
-"""Rich layouts and publisher-image boundaries, with synthetic data only."""
+"""Publisher-image boundary and extraction tests, with synthetic data only."""
 
 import concurrent.futures
 import hashlib
@@ -17,151 +17,8 @@ from support import TEMP_ROOT
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings import briefing_images as images
-from goodmorning.briefings import briefing_layout as layout
-
-
-class RichLayoutTests(unittest.TestCase):
-    def test_agenda_preserves_dates_times_and_every_detail(self):
-        rendered = native.render_block(
-            [
-                "agenda",
-                [
-                    [
-                        "Mon 2026-10-12",
-                        "09:00–11:00",
-                        "Teaching",
-                        "Room A",
-                        "Bring notes; owner Ada",
-                    ],
-                    [
-                        "Tue 2026-10-13",
-                        "TBC",
-                        "Seminar",
-                        "Online",
-                        "Read brief; owner Sam",
-                    ],
-                ],
-            ],
-            {},
-        )
-        for value in (
-            "Mon 2026-10-12",
-            "Tue 2026-10-13",
-            "09:00–11:00",
-            "TBC",
-            "Teaching",
-            "Room A",
-            "Bring notes",
-            "Ada",
-            "Seminar",
-            "Online",
-            "Read brief",
-            "Sam",
-        ):
-            self.assertIn(value, rendered)
-        self.assertEqual(rendered.count('class="agenda-event"'), 2)
-        self.assertNotIn("<table>", rendered)
-
-    def test_unfamiliar_tables_keep_accessible_original(self):
-        rendered = native.render_block(
-            ["table", ["Model", "Score"], [["A", "0.9"]]], {}
-        )
-        self.assertIn('class="table-scroll"', rendered)
-        self.assertIn("<th>Model</th>", rendered)
-        self.assertIn("<td>0.9</td>", rendered)
-
-    def test_weather_values_are_explicit_not_inferred_from_prose(self):
-        rendered = native.render_block(
-            [
-                "weather",
-                [
-                    ["temperature", None, "Range 9.7–15.2°C."],
-                    ["warning", None, "High wind: stay indoors."],
-                ],
-            ],
-            {},
-        )
-        self.assertNotIn('class="weather-value"', rendered)
-        self.assertIn("High wind: stay indoors.", rendered)
-        self.assertIn('class="weather-tile other"', rendered)
-
-    def test_news_keeps_full_summary_all_sources_and_honest_fallback(self):
-        content = [
-            "news",
-            "AI",
-            [
-                [
-                    "Headline",
-                    "Complete summary, including the warning.",
-                    [["Publisher", "https://example.org/a"]],
-                ]
-            ],
-        ]
-        fallback = native.render_block(content, {})
-        for value in (
-            "Headline",
-            "Complete summary, including the warning.",
-            "Publisher",
-        ):
-            self.assertIn(value, fallback)
-        self.assertIn(
-            '<li class="news-card text-only"><div class="news-copy">', fallback
-        )
-        self.assertNotIn("<figure", fallback)
-        rendered = native.render_block(
-            content,
-            {
-                "https://example.org/a": {
-                    "src": "media/" + "a" * 64 + ".webp",
-                    "alt": "A & B",
-                }
-            },
-        )
-        self.assertIn('loading="lazy"', rendered)
-        self.assertIn('alt="A &amp; B"', rendered)
-        self.assertRegex(
-            rendered,
-            r'<li class="news-card"><figure class="news-visual"><img [^>]*><figcaption>.*Publisher.*</figcaption>',
-        )
-        self.assertNotIn("text-only", rendered)
-
-    def test_task_split_preserves_status_wording_and_nested_markup(self):
-        rendered = native.render_block(
-            [
-                "tasks",
-                [
-                    ["open", "Ranking — with a dash", "Due tomorrow."],
-                    ["done", "Confirmed task.", "User confirmed."],
-                ],
-            ],
-            {},
-        )
-        for value in (
-            "Ranking — with a dash",
-            "Due tomorrow.",
-            "Confirmed task.",
-            'aria-label="Not completed"',
-            'aria-label="Completed"',
-        ):
-            self.assertIn(value, rendered)
-        self.assertIn('class="task-title"', rendered)
-        self.assertIn('class="task-detail"', rendered)
-
-    def test_country_flags_use_explicit_categories(self):
-        for country, label in [
-            ("CN", "China"),
-            ("GB", "United Kingdom"),
-            ("US", "United States"),
-            ("CA", "Canada"),
-            ("AU", "Australia"),
-        ]:
-            flag = layout.category_icon("National — " + country)
-            self.assertIn('class="country-flag"', flag)
-            self.assertIn('aria-label="' + label + '"', flag)
-        self.assertIn('class="data-icon"', layout.category_icon("World"))
-        self.assertIn('class="country-code"', layout.category_icon("National — XX"))
+from goodmorning.web import ui_json
 
 
 class PublisherBoundaryTests(unittest.TestCase):
@@ -443,10 +300,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertEqual(receipt[url]["status"], "unavailable")
         self.assertEqual(saved[url]["retry_after"], 20_060.0)
 
-    def test_html_news_card_falls_back_to_second_citation_image(self):
-        from goodmorning.briefings import briefing_glance
-        from goodmorning.briefings.briefing_document import render_block
-
+    def test_news_card_falls_back_to_second_citation_image(self):
         refs = [
             ["Reuters", "https://www.reuters.com/ai-story"],
             ["The Guardian", "https://www.theguardian.com/ai-story"],
@@ -464,17 +318,16 @@ class PublisherBoundaryTests(unittest.TestCase):
                 "alt": "Guardian photo",
             }
         }
-        rendered = render_block(block, cached, "2026-10-08")
-        self.assertIn("media/abc.webp", rendered)
-        self.assertIn("The Guardian", rendered)
-        self.assertNotIn("text-only", rendered)
-
-        glance_html = briefing_glance.story(
-            "Story headline", "Story summary", refs, "AI", "", cached
+        payload = ui_json._news_block(block, cached)
+        self.assertEqual(payload["kind"], "ai")
+        self.assertEqual(len(payload["stories"]), 1)
+        story = payload["stories"][0]
+        self.assertIsNotNone(story["image"])
+        self.assertEqual(story["image"]["src"], "/media/abc.webp")
+        self.assertEqual(story["image"]["alt"], "Guardian photo")
+        self.assertEqual(
+            [s["label"] for s in story["sources"]], ["Reuters", "The Guardian"]
         )
-        self.assertIn("media/abc.webp", glance_html)
-        self.assertIn("has-pic", glance_html)
-        self.assertIn("The Guardian", glance_html)
 
     def test_private_protocols_addresses_and_credentials_are_refused(self):
         for url in (
@@ -562,8 +415,6 @@ class PublisherBoundaryTests(unittest.TestCase):
                 (640, 320),
             )
             # An oversized WebP blob (exceeding 640x480) is rejected even if manifest claims small dims.
-            import hashlib
-
             big_buf = io.BytesIO()
             Image.new("RGB", (700, 400), "red").save(big_buf, format="WEBP")
             big_bytes = big_buf.getvalue()
@@ -674,8 +525,6 @@ class PublisherBoundaryTests(unittest.TestCase):
         Image.new("RGB", (64, 48), "red").save(payload, format="PNG")
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             root = Path(directory)
-            # Pre-populate manifest just under 100_000 bytes with expired unavailable entries
-            # so adding one new entry would exceed 100_000 bytes unless expired entries are pruned.
             expired = {
                 f"https://old.example/{i:04d}": {
                     "status": "unavailable",
