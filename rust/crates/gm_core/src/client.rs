@@ -88,6 +88,13 @@ impl fmt::Display for ApiError {
     }
 }
 
+impl ApiError {
+    /// Returns `true` when this error represents an HTTP 404 Not Found response.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, ApiError::HttpStatus { status: 404, .. })
+    }
+}
+
 impl std::error::Error for ApiError {}
 
 /// HTTP methods used by GoodMorning's JSON & binary upload APIs.
@@ -1401,5 +1408,67 @@ mod tests {
             wreq.body,
             HttpBody::Json(r#"{"link":"fedcba9876543210","theme":"night"}"#.into())
         );
+    }
+
+    #[test]
+    fn api_error_is_not_found_and_queue_chat_entry_helpers() {
+        use crate::secondary::QueueItem;
+
+        assert!(
+            ApiError::HttpStatus {
+                status: 404,
+                message: "Edition or request unavailable".into(),
+            }
+            .is_not_found()
+        );
+        assert!(
+            !ApiError::HttpStatus {
+                status: 500,
+                message: "boom".into(),
+            }
+            .is_not_found()
+        );
+        assert!(!ApiError::Unauthorized.is_not_found());
+
+        let q = QueueStatusResponse {
+            queue: vec![
+                QueueItem {
+                    work: "generate".into(),
+                    position: 1,
+                    chat: None,
+                    job: None,
+                    date: Some("2026-12-31".into()),
+                    edition: Some(EditionKind::Gm),
+                    previous: None,
+                },
+                QueueItem {
+                    work: "chat".into(),
+                    position: 2,
+                    chat: Some("c1".into()),
+                    job: None,
+                    date: None,
+                    edition: None,
+                    previous: None,
+                },
+                QueueItem {
+                    work: "reply".into(),
+                    position: 3,
+                    chat: Some("c2".into()),
+                    job: None,
+                    date: None,
+                    edition: None,
+                    previous: None,
+                },
+            ],
+            depth: 3,
+            active: Some(true),
+        };
+        assert_eq!(q.find_chat_entry("c1").map(|i| i.position), Some(2));
+        assert_eq!(q.find_chat_entry("c2").map(|i| i.position), Some(3));
+        assert!(q.find_chat_entry("c3").is_none());
+        assert!(q.find_chat_reply_entry("c1").is_none());
+        assert_eq!(q.find_chat_reply_entry("c2").map(|i| i.position), Some(3));
+        assert_eq!(q.normalized_depth(2), 3);
+        assert_eq!(q.normalized_depth(5), 5);
     }
 }

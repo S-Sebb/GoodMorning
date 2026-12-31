@@ -42,6 +42,12 @@ use js_sys::futures::spawn_local;
 use rune::{AppHandle, Tx};
 
 use crate::browser::{self, OfflineFetchResult, TabWorkspaceState};
+use crate::chat_poll::{
+    ChatDetail404Outcome, ChatPollMode, DISPATCH_404_GRACE_POLLS, DetailQueueOutcome,
+    QueuePollErrorOutcome, QueuePollOutcome, classify_detail_queue_check, classify_queue_poll,
+    decide_chat_detail_404, decide_queue_poll_error, is_terminal_poll_error,
+    next_chat_poll_after_detail, poll_mode_for_receipt, should_check_queue_after_detail,
+};
 use crate::routing::{
     ParsedWebLocation, format_web_url, normalize_web_auth_route, parse_web_location_with_default,
     split_url_path_and_query,
@@ -147,8 +153,11 @@ struct WebHost {
     chat_poll_timer: Option<browser::TimeoutHandle>,
     chat_poll_id: Option<String>,
     chat_poll_limit: u32,
+    chat_poll_mode: ChatPollMode,
     chat_poll_scheduled: bool,
     chat_poll_failures: u8,
+    chat_dispatch_404_grace: u8,
+    chat_idle_recheck_grace: u8,
     chat_connection_warning: Option<String>,
     activity_poll: ActivityPollSlot,
     pending_phone_pair_poll: Option<(usize, u8, u64)>,
@@ -210,8 +219,11 @@ impl Default for WebHost {
             chat_poll_timer: None,
             chat_poll_id: None,
             chat_poll_limit: DEFAULT_CHAT_LIMIT,
+            chat_poll_mode: ChatPollMode::Detail,
             chat_poll_scheduled: false,
             chat_poll_failures: 0,
+            chat_dispatch_404_grace: 0,
+            chat_idle_recheck_grace: 0,
             chat_connection_warning: None,
             activity_poll: ActivityPollSlot::default(),
             pending_phone_pair_poll: None,
@@ -269,16 +281,6 @@ fn poll_connection_warning(locale: gm_core::Locale) -> String {
     )
 }
 
-fn is_terminal_poll_error(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::Unauthorized
-            | ApiError::PasswordChangeRequired
-            | ApiError::Maintenance { .. }
-            | ApiError::HttpStatus { status: 404, .. }
-    )
-}
-
 impl WebHost {
     fn preview_slot(&self, kind: EditionKind) -> &PreviewPollSlot {
         match kind {
@@ -302,10 +304,30 @@ fn cancel_chat_polling() {
         h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
         h.chat_poll_timer = None;
         h.chat_poll_id = None;
+        h.chat_poll_mode = ChatPollMode::Detail;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
+        h.chat_dispatch_404_grace = 0;
+        h.chat_idle_recheck_grace = 0;
         h.chat_connection_warning = None;
     });
+}
+
+fn arm_chat_poll(chat_id: String, limit: u32, mode: ChatPollMode) {
+    with_host(|h| {
+        h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+        h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+        h.chat_poll_timer = None;
+        h.chat_poll_id = Some(chat_id);
+        h.chat_poll_limit = limit;
+        h.chat_poll_mode = mode;
+        h.chat_poll_scheduled = false;
+        h.chat_poll_failures = 0;
+        h.chat_dispatch_404_grace = 0;
+        h.chat_idle_recheck_grace = 0;
+        h.chat_connection_warning = None;
+    });
+    maybe_schedule_chat_poll();
 }
 
 fn cancel_preview_polling_for(kind: EditionKind) {
@@ -386,8 +408,11 @@ fn invalidate_web_session() {
         h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
         h.chat_poll_timer = None;
         h.chat_poll_id = None;
+        h.chat_poll_mode = ChatPollMode::Detail;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
+        h.chat_dispatch_404_grace = 0;
+        h.chat_idle_recheck_grace = 0;
         h.chat_connection_warning = None;
         h.activity_poll.gen_id = h.activity_poll.gen_id.wrapping_add(1);
         h.activity_poll.timer_gen = h.activity_poll.timer_gen.wrapping_add(1);
@@ -588,7 +613,7 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
                 state.chat_away_since_secs = None;
                 cancel_chat_polling();
                 state.chat.select_chat(&cid);
-                spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
             } else if !with_host(|h| h.chats_loaded) {
                 state.maybe_reset_idle_chat_on_enter(now_secs);
                 cancel_chat_polling();
@@ -615,19 +640,21 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
                         if state.chat.detail.as_ref().is_some_and(|d| d.unread) {
                             spawn_mark_chat_seen(cid.clone());
                         }
-                        if state
-                            .chat
-                            .detail
-                            .as_ref()
-                            .is_some_and(|d| d.state != gm_core::chat::ChatRunState::Idle)
+                        if state.chat.is_queued_for(&cid)
+                            || state.chat.turn_status.is_busy()
+                            || state
+                                .chat
+                                .detail
+                                .as_ref()
+                                .is_some_and(|d| d.state != gm_core::chat::ChatRunState::Idle)
                         {
-                            spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                            spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
                         } else {
                             cancel_chat_polling();
                         }
                     } else {
                         cancel_chat_polling();
-                        spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                        spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
                     }
                 } else {
                     cancel_chat_polling();
@@ -779,6 +806,16 @@ pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool 
         }
         if !with_host(|h| h.chats_loaded) {
             spawn_fetch_chats(None);
+        } else if let Some(cid) = state.chat.active_chat_id.clone()
+            && with_host(|h| h.chat_poll_id.as_deref() != Some(cid.as_str()))
+        {
+            // Reconcile cached/prefetched chats (Running, Waiting, Idle, or 404-queued) once Quick
+            // Chat opens, without prematurely polling or marking seen while closed.
+            if state.chat.is_queued_for(&cid) {
+                arm_chat_poll(cid, state.chat.history_limit, ChatPollMode::Queued);
+            } else {
+                spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
+            }
         }
     }
     if closed_qc {
@@ -1339,17 +1376,17 @@ fn execute_command_inner(
                                 if state.chat.detail.as_ref().is_some_and(|d| d.unread) {
                                     spawn_mark_chat_seen(cid.clone());
                                 }
-                                if state
-                                    .chat
-                                    .detail
-                                    .as_ref()
-                                    .is_some_and(|d| d.state != gm_core::chat::ChatRunState::Idle)
+                                if state.chat.is_queued_for(&cid)
+                                    || state.chat.turn_status.is_busy()
+                                    || state.chat.detail.as_ref().is_some_and(|d| {
+                                        d.state != gm_core::chat::ChatRunState::Idle
+                                    })
                                 {
-                                    spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                                    spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
                                 }
                             } else {
                                 cancel_chat_polling();
-                                spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                                spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
                             }
                         }
                     }
@@ -1366,7 +1403,7 @@ fn execute_command_inner(
             with_host(|h| h.chat_selection_gen = h.chat_selection_gen.wrapping_add(1));
             cancel_chat_polling();
             push_route_url(tx, AppRoute::Chat, None, Some(&chat_id), None);
-            spawn_fetch_chat_detail(chat_id, state.chat.history_limit);
+            spawn_fetch_chat_detail(chat_id, state.chat.history_limit, true);
         }
         AppCommand::FetchBootstrap { page } => {
             spawn_fetch_bootstrap(page, true);
@@ -2138,7 +2175,7 @@ fn execute_chat_action(action: ChatAction, state: &mut GoodMorningAppState, tx: 
             if state.route == AppRoute::Chat {
                 push_route_url(tx, AppRoute::Chat, None, Some(&chat_id), None);
             }
-            spawn_fetch_chat_detail(chat_id, state.chat.history_limit);
+            spawn_fetch_chat_detail(chat_id, state.chat.history_limit, true);
         }
         ChatAction::StartNewChat => {
             with_host(|h| h.chat_selection_gen = h.chat_selection_gen.wrapping_add(1));
@@ -2153,7 +2190,7 @@ fn execute_chat_action(action: ChatAction, state: &mut GoodMorningAppState, tx: 
                     h.chat_poll_limit = limit;
                 }
             });
-            spawn_fetch_chat_detail(chat_id, limit);
+            spawn_fetch_chat_detail(chat_id, limit, false);
         }
         ChatAction::SendMessage {
             chat_id,
@@ -2258,6 +2295,9 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                         h.preview_poll_gn.job = None;
                         h.queued_briefing = None;
                         h.chat_poll_id = None;
+                        h.chat_poll_mode = ChatPollMode::Detail;
+                        h.chat_dispatch_404_grace = 0;
+                        h.chat_idle_recheck_grace = 0;
                         h.activity_poll.enabled = false;
                         h.activity_poll.timer = None;
                         return true;
@@ -2298,8 +2338,7 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                         let away_expired = ws.chat_away_since_secs.is_some_and(|t| {
                             t > 0.0
                                 && now_secs >= t
-                                && (now_secs - t)
-                                    >= gm_core::chat::RESUME_INACTIVITY_SECONDS as f64
+                                && (now_secs - t) >= gm_core::chat::RESUME_INACTIVITY_SECONDS as f64
                         });
                         if state.chat.active_chat_id.is_none()
                             && live_loc.chat_id.is_none()
@@ -2417,7 +2456,7 @@ fn load_route_data_after_bootstrap(state: &mut GoodMorningAppState, live_loc: &P
                 }
                 let limit = state.chat.history_limit;
                 spawn_refresh_chat_list_only();
-                spawn_fetch_chat_detail(cid, limit);
+                spawn_fetch_chat_detail(cid, limit, true);
             } else {
                 spawn_fetch_chats(None);
             }
@@ -2511,9 +2550,7 @@ fn spawn_prefetch_all_routes(
                         }
                     }
                 });
-                if !skip
-                    && let Ok(resp) = client.edition(today, kind).await
-                {
+                if !skip && let Ok(resp) = client.edition(today, kind).await {
                     let resp_date = resp.date.clone();
                     handle.update_if(move |state, _tx| {
                         let apply = with_host(|h| {
@@ -2564,8 +2601,9 @@ fn spawn_prefetch_all_routes(
             };
             if let Ok(resp) = sched_res {
                 handle.update_if(move |state, _tx| {
-                    if with_host(|h| h.session_gen != session_gen || h.schedule_seq != init_sched_seq)
-                        || state.schedule.schedule.is_some()
+                    if with_host(|h| {
+                        h.session_gen != session_gen || h.schedule_seq != init_sched_seq
+                    }) || state.schedule.schedule.is_some()
                     {
                         return false;
                     }
@@ -2588,7 +2626,9 @@ fn spawn_prefetch_all_routes(
             let now_secs = js_sys::Date::now() / 1000.0;
             handle.update_if(move |state, _tx| {
                 let ok = with_host(|h| {
-                    if h.session_gen != session_gen || h.chats_loaded || h.chat_list_seq != init_chat_seq
+                    if h.session_gen != session_gen
+                        || h.chats_loaded
+                        || h.chat_list_seq != init_chat_seq
                     {
                         return false;
                     }
@@ -2605,9 +2645,7 @@ fn spawn_prefetch_all_routes(
                     gm_chat::should_auto_resume_chat(top, now_secs, is_act, setup_inc)
                         .then(|| top.id.clone())
                 });
-                *target_slot_cb
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()) =
+                *target_slot_cb.lock().unwrap_or_else(|p| p.into_inner()) =
                     state.chat.active_chat_id.clone().or(auto_first);
                 true
             });
@@ -2621,31 +2659,84 @@ fn spawn_prefetch_all_routes(
                         && h.chat_selection_gen == init_chat_sel_gen
                         && h.chat_detail_seq == init_chat_detail_seq
                 })
-                && let Ok(detail) = client.get_chat(&cid, Some(100)).await
             {
-                handle.update_if(move |state, _tx| {
-                    if with_host(|h| {
-                        h.session_gen != session_gen
-                            || h.chat_selection_gen != init_chat_sel_gen
-                            || h.chat_detail_seq != init_chat_detail_seq
-                    }) || state.chat.detail.is_some()
-                    {
-                        return false;
+                match client.get_chat(&cid, Some(100)).await {
+                    Ok(detail) => {
+                        let resolved =
+                            resolve_chat_detail_queue(&client, &cid, 100, detail, true).await;
+                        handle.update_if(move |state, _tx| {
+                            if with_host(|h| {
+                                h.session_gen != session_gen
+                                    || h.chat_selection_gen != init_chat_sel_gen
+                                    || h.chat_detail_seq != init_chat_detail_seq
+                            }) {
+                                return false;
+                            }
+                            let prepared = match resolved {
+                                Ok(p) => p,
+                                Err(q_err) => {
+                                    handle_api_error(state, &q_err);
+                                    cancel_chat_polling();
+                                    return true;
+                                }
+                            };
+                            if state.chat.detail.is_some() {
+                                return false;
+                            }
+                            if state.chat.active_chat_id.is_some()
+                                && state.chat.active_chat_id.as_deref() != Some(cid.as_str())
+                            {
+                                return false;
+                            }
+                            if state.chat.active_chat_id.is_none() {
+                                state.chat.select_chat(&cid);
+                            }
+                            let detail_id = prepared.detail.chat.clone();
+                            let applied = state.chat.set_detail(prepared.detail);
+                            let queued_changed = if let Some((pos, depth)) = prepared.queued_reply {
+                                state.chat.on_queued_reply_detected(&detail_id, pos, depth)
+                            } else if let Some((pos, depth)) = prepared.queued_chat {
+                                state.chat.update_queued_position(&detail_id, pos, depth)
+                            } else {
+                                false
+                            };
+                            if applied {
+                                sync_chat_thumbnails(state);
+                            }
+                            // Prefetch stays read-only while Quick Chat is closed; opening Quick
+                            // Chat reconciles and arms polling without marking unread chats seen
+                            // in the background.
+                            applied || queued_changed
+                        });
                     }
-                    if state.chat.active_chat_id.is_some()
-                        && state.chat.active_chat_id.as_deref() != Some(cid.as_str())
-                    {
-                        return false;
+                    Err(err) if err.is_not_found() => {
+                        if let Ok(q) = client.get_queue().await
+                            && let Some(entry) = q.find_chat_entry(&cid)
+                        {
+                            let pos = entry.position;
+                            let depth = q.normalized_depth(pos);
+                            handle.update_if(move |state, _tx| {
+                                if with_host(|h| {
+                                    h.session_gen != session_gen
+                                        || h.chat_selection_gen != init_chat_sel_gen
+                                        || h.chat_detail_seq != init_chat_detail_seq
+                                }) {
+                                    return false;
+                                }
+                                if state.chat.active_chat_id.is_some()
+                                    && state.chat.active_chat_id.as_deref() != Some(cid.as_str())
+                                {
+                                    return false;
+                                }
+                                if state.chat.active_chat_id.is_none() {
+                                    state.chat.select_chat(&cid);
+                                }
+                                state.chat.update_queued_position(&cid, pos, depth)
+                            });
+                        }
                     }
-                    if state.chat.active_chat_id.is_none() {
-                        state.chat.select_chat(&cid);
-                    }
-                    let applied = state.chat.set_detail(detail);
-                    if applied {
-                        sync_chat_thumbnails(state);
-                    }
-                    applied
-                });
+                    Err(_) => {}
+                }
             }
         }
 
@@ -3923,8 +4014,8 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
                                 .then(|| top.id.clone())
                         });
                         let candidate = {
-                            let restored = preferred_chat_id
-                                .or_else(|| state.chat.active_chat_id.clone());
+                            let restored =
+                                preferred_chat_id.or_else(|| state.chat.active_chat_id.clone());
                             if let Some(cid) = restored {
                                 let has_draft = state.chat.has_unsent_or_active_work();
                                 let keep = has_draft
@@ -3935,8 +4026,7 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
                                         .iter()
                                         .find(|c| c.id == cid)
                                         .is_none_or(|top| {
-                                            let is_act =
-                                                state.is_chat_active_in_activity(&top.id);
+                                            let is_act = state.is_chat_active_in_activity(&top.id);
                                             let setup_inc = state.is_setup_incomplete();
                                             gm_chat::should_auto_resume_chat(
                                                 top, now_secs, is_act, setup_inc,
@@ -3957,7 +4047,7 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
                                 state.chat.select_chat(&cid);
                             }
                             let limit = state.chat.history_limit;
-                            spawn_fetch_chat_detail(cid, limit);
+                            spawn_fetch_chat_detail(cid, limit, true);
                         } else {
                             browser::record_metric_mark("route_data_ready");
                         }
@@ -3982,7 +4072,7 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
     });
 }
 
-fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
+fn spawn_poll_queued_chat(chat_id: String, limit: u32) {
     let Some(handle) = current_handle() else {
         return;
     };
@@ -3992,11 +4082,10 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
     });
     let client = build_client();
     spawn_local(async move {
-        match client.get_chat(&chat_id, Some(limit)).await {
-            Ok(detail) => {
-                let unread = detail.unread;
-                let detail_id = detail.chat.clone();
-                handle.update_if(move |state, tx| {
+        match client.get_queue().await {
+            Ok(queue_resp) => {
+                let outcome = classify_queue_poll(&chat_id, &queue_resp);
+                handle.update_if(move |state, _tx| {
                     if with_host(|h| {
                         h.session_gen != session_gen
                             || h.chat_detail_seq != seq
@@ -4004,11 +4093,9 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                     }) {
                         return false;
                     }
-                    // Reject late response if user switched to another chat or started a new empty chat.
-                    if state.chat.active_chat_id.as_deref() != Some(detail_id.as_str()) {
+                    if state.chat.active_chat_id.as_deref() != Some(chat_id.as_str()) {
                         return false;
                     }
-                    let applied = state.chat.set_detail(detail);
                     let prev_warning = with_host(|h| {
                         if h.chat_poll_gen == poll_gen {
                             h.chat_poll_failures = 0;
@@ -4025,37 +4112,35 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                             false
                         }
                     });
-                    if applied {
-                        sync_chat_thumbnails(state);
-                        if unread {
-                            spawn_mark_chat_seen(detail_id.clone());
-                        }
-                        let active_limit = state.chat.history_limit;
-                        if state.chat.turn_status.is_busy()
-                            || matches!(state.chat.turn_status, ChatTurnStatus::Waiting { .. })
-                        {
+                    match outcome {
+                        QueuePollOutcome::StillQueued { position, depth } => {
+                            let changed =
+                                state.chat.update_queued_position(&chat_id, position, depth);
                             with_host(|h| {
                                 if h.chat_poll_gen == poll_gen {
-                                    h.chat_poll_id = Some(detail_id);
-                                    h.chat_poll_limit = active_limit;
+                                    h.chat_poll_id = Some(chat_id);
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Queued;
                                 }
                             });
                             maybe_schedule_chat_poll();
-                        } else {
+                            changed || cleared_warning
+                        }
+                        QueuePollOutcome::LeftQueue { dispatch_404_grace } => {
+                            let changed = state.chat.clear_queued_for_dispatch(&chat_id);
                             with_host(|h| {
                                 if h.chat_poll_gen == poll_gen {
-                                    h.chat_poll_id = None;
+                                    h.chat_poll_id = Some(chat_id.clone());
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Detail;
+                                    h.chat_dispatch_404_grace = dispatch_404_grace;
                                 }
                             });
+                            spawn_fetch_chat_detail(chat_id, limit, false);
+                            spawn_refresh_chat_list_only();
+                            changed || cleared_warning
                         }
-                        tx.instant();
-                    } else if state.chat.turn_status.is_busy()
-                        || matches!(state.chat.turn_status, ChatTurnStatus::Waiting { .. })
-                    {
-                        maybe_schedule_chat_poll();
                     }
-                    browser::record_metric_mark("route_data_ready");
-                    applied || cleared_warning
                 });
             }
             Err(err) => {
@@ -4067,40 +4152,572 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                     }) {
                         return false;
                     }
-                    handle_api_error(state, &err);
-                    if !is_terminal_poll_error(&err)
-                        && with_host(|h| {
-                            h.chat_poll_gen == poll_gen
-                                && h.chat_poll_id.as_deref() == Some(chat_id.as_str())
-                        })
-                    {
-                        let warning_text = poll_connection_warning(state.locale);
-                        let show_warning = with_host(|h| {
-                            h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
-                            if h.chat_poll_failures >= MAX_POLL_RETRIES
-                                && h.chat_connection_warning.is_none()
-                            {
-                                h.chat_connection_warning = Some(warning_text.clone());
-                                true
+                    match decide_queue_poll_error(&err) {
+                        QueuePollErrorOutcome::TerminalError => {
+                            handle_api_error(state, &err);
+                            cancel_chat_polling();
+                            if state.chat.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+                                state.chat.on_load_older_failed(err.to_string());
+                            }
+                            true
+                        }
+                        QueuePollErrorOutcome::FallbackToDetail => {
+                            let is_active =
+                                state.chat.active_chat_id.as_deref() == Some(chat_id.as_str());
+                            if is_active {
+                                let changed = state.chat.clear_queued_for_dispatch(&chat_id);
+                                with_host(|h| {
+                                    if h.chat_poll_gen == poll_gen {
+                                        h.chat_poll_id = Some(chat_id.clone());
+                                        h.chat_poll_limit = limit;
+                                        h.chat_poll_mode = ChatPollMode::Detail;
+                                        h.chat_dispatch_404_grace = 0;
+                                        h.chat_idle_recheck_grace = 0;
+                                    }
+                                });
+                                spawn_fetch_chat_detail(chat_id, limit, false);
+                                changed
                             } else {
+                                cancel_chat_polling();
                                 false
                             }
-                        });
-                        // Keep polling at the 30-second cap so a recovered connection or tab
-                        // return always resumes checking an in-flight turn.
-                        maybe_schedule_chat_poll();
-                        if show_warning {
-                            state.chat.on_load_older_failed(warning_text);
-                            return true;
                         }
+                        QueuePollErrorOutcome::RetryBackoff => {
+                            if with_host(|h| {
+                                h.chat_poll_gen == poll_gen
+                                    && h.chat_poll_id.as_deref() == Some(chat_id.as_str())
+                            }) {
+                                let warning_text = poll_connection_warning(state.locale);
+                                let show_warning = with_host(|h| {
+                                    h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                                    if h.chat_poll_failures >= MAX_POLL_RETRIES
+                                        && h.chat_connection_warning.is_none()
+                                    {
+                                        h.chat_connection_warning = Some(warning_text.clone());
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                                maybe_schedule_chat_poll();
+                                if show_warning {
+                                    state.chat.on_load_older_failed(warning_text);
+                                    return true;
+                                }
+                                return false;
+                            }
+                            cancel_chat_polling();
+                            if state.chat.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+                                state.chat.on_load_older_failed(err.to_string());
+                            }
+                            true
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
+struct PreparedChatDetail {
+    detail: gm_core::chat::ChatDetailResponse,
+    queued_reply: Option<(u32, u32)>,
+    queued_chat: Option<(u32, u32)>,
+    idle_recheck_grace: u8,
+    backoff_recheck: bool,
+}
+
+async fn resolve_chat_detail_queue(
+    client: &GoodMorningClient<BrowserTransport>,
+    chat_id: &str,
+    limit: u32,
+    mut detail: gm_core::chat::ChatDetailResponse,
+    check_queue_on_idle: bool,
+) -> Result<PreparedChatDetail, ApiError> {
+    let mut queued_reply = None;
+    let mut queued_chat = None;
+    let mut idle_recheck_grace = 0;
+    let mut backoff_recheck = false;
+    if should_check_queue_after_detail(
+        detail.reservation_required,
+        &detail.state,
+        check_queue_on_idle,
+    ) {
+        let queue_res = client.get_queue().await;
+        match classify_detail_queue_check(
+            &detail.chat,
+            detail.reservation_required,
+            &detail.state,
+            check_queue_on_idle,
+            &queue_res,
+        ) {
+            DetailQueueOutcome::QueuedReply { position, depth } => {
+                queued_reply = Some((position, depth));
+            }
+            DetailQueueOutcome::QueuedChat { position, depth } => {
+                queued_chat = Some((position, depth));
+            }
+            DetailQueueOutcome::RecheckDetailForPumpRace => {
+                if let Ok(refreshed) = client.get_chat(chat_id, Some(limit)).await {
+                    detail = refreshed;
+                }
+                if detail.state == gm_core::chat::ChatRunState::Idle {
+                    // Concurrent gateway dispatch may still be forwarding the POST to the viewer.
+                    idle_recheck_grace = DISPATCH_404_GRACE_POLLS;
+                }
+            }
+            DetailQueueOutcome::RetryQueueCheckLater => {
+                idle_recheck_grace = DISPATCH_404_GRACE_POLLS;
+                backoff_recheck = true;
+            }
+            DetailQueueOutcome::TerminalError => {
+                if let Err(q_err) = queue_res {
+                    return Err(q_err);
+                }
+            }
+            DetailQueueOutcome::None => {}
+        }
+    }
+    Ok(PreparedChatDetail {
+        detail,
+        queued_reply,
+        queued_chat,
+        idle_recheck_grace,
+        backoff_recheck,
+    })
+}
+
+fn apply_chat_detail_terminal_error(
+    handle: &AppHandle<GoodMorningAppState>,
+    err: ApiError,
+    seq: u64,
+    poll_gen: u64,
+    session_gen: u64,
+) {
+    handle.update_if(move |state, _tx| {
+        if with_host(|h| {
+            h.session_gen != session_gen || h.chat_detail_seq != seq || h.chat_poll_gen != poll_gen
+        }) {
+            return false;
+        }
+        handle_api_error(state, &err);
+        cancel_chat_polling();
+        true
+    });
+}
+
+fn apply_chat_detail_success(
+    handle: &AppHandle<GoodMorningAppState>,
+    prepared: PreparedChatDetail,
+    seq: u64,
+    poll_gen: u64,
+    session_gen: u64,
+) {
+    let PreparedChatDetail {
+        detail,
+        queued_reply,
+        queued_chat,
+        idle_recheck_grace,
+        backoff_recheck,
+    } = prepared;
+    let unread = detail.unread;
+    let detail_id = detail.chat.clone();
+    handle.update_if(move |state, tx| {
+        if with_host(|h| {
+            h.session_gen != session_gen || h.chat_detail_seq != seq || h.chat_poll_gen != poll_gen
+        }) {
+            return false;
+        }
+        // Reject late response if user switched to another chat or started a new empty chat.
+        if state.chat.active_chat_id.as_deref() != Some(detail_id.as_str()) {
+            return false;
+        }
+        let applied = state.chat.set_detail(detail);
+        let queued_changed = if let Some((pos, depth)) = queued_reply {
+            state.chat.on_queued_reply_detected(&detail_id, pos, depth)
+        } else if let Some((pos, depth)) = queued_chat {
+            state.chat.update_queued_position(&detail_id, pos, depth)
+        } else {
+            false
+        };
+        let prev_warning = with_host(|h| {
+            if h.chat_poll_gen == poll_gen {
+                h.chat_poll_failures = 0;
+                h.chat_dispatch_404_grace = 0;
+                h.chat_connection_warning.take()
+            } else {
+                None
+            }
+        });
+        let cleared_warning = prev_warning.as_deref().is_some_and(|warn| {
+            if state.chat.error_banner.as_deref() == Some(warn) {
+                state.chat.error_banner = None;
+                true
+            } else {
+                false
+            }
+        });
+        if applied {
+            sync_chat_thumbnails(state);
+            if unread {
+                spawn_mark_chat_seen(detail_id.clone());
+            }
+            tx.instant();
+        }
+        let active_limit = state.chat.history_limit;
+        let is_queued = state.chat.is_queued_for(&detail_id);
+        let is_busy_or_waiting = state.chat.turn_status.is_busy()
+            || matches!(state.chat.turn_status, ChatTurnStatus::Waiting { .. });
+        match next_chat_poll_after_detail(
+            queued_reply.or(queued_chat),
+            is_queued,
+            is_busy_or_waiting,
+        ) {
+            Some(mode) => {
+                with_host(|h| {
+                    if h.chat_poll_gen == poll_gen {
+                        h.chat_poll_id = Some(detail_id);
+                        h.chat_poll_limit = active_limit;
+                        h.chat_poll_mode = mode;
+                        h.chat_idle_recheck_grace = 0;
+                    }
+                });
+                maybe_schedule_chat_poll();
+            }
+            None => {
+                let keep_rechecking = with_host(|h| {
+                    if h.chat_poll_gen != poll_gen {
                         return false;
                     }
-                    state.chat.on_load_older_failed(err.to_string());
-                    if is_terminal_poll_error(&err) {
-                        cancel_chat_polling();
+                    if h.chat_idle_recheck_grace > 0 {
+                        // Already inside a bounded grace countdown: decrement and never re-arm.
+                        h.chat_idle_recheck_grace -= 1;
+                        if h.chat_idle_recheck_grace > 0 {
+                            if backoff_recheck {
+                                h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                            }
+                            h.chat_poll_id = Some(detail_id);
+                            h.chat_poll_limit = active_limit;
+                            h.chat_poll_mode = ChatPollMode::Detail;
+                            true
+                        } else {
+                            h.chat_poll_id = None;
+                            h.chat_poll_mode = ChatPollMode::Detail;
+                            false
+                        }
+                    } else if idle_recheck_grace > 0 {
+                        h.chat_idle_recheck_grace = idle_recheck_grace;
+                        if backoff_recheck {
+                            h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                        }
+                        h.chat_poll_id = Some(detail_id);
+                        h.chat_poll_limit = active_limit;
+                        h.chat_poll_mode = ChatPollMode::Detail;
+                        true
+                    } else {
+                        h.chat_poll_id = None;
+                        h.chat_poll_mode = ChatPollMode::Detail;
+                        false
                     }
-                    true
                 });
+                if keep_rechecking {
+                    maybe_schedule_chat_poll();
+                }
+            }
+        }
+        browser::record_metric_mark("route_data_ready");
+        applied || queued_changed || cleared_warning
+    });
+}
+
+fn apply_chat_detail_non_404_error(
+    handle: &AppHandle<GoodMorningAppState>,
+    chat_id: String,
+    limit: u32,
+    err: ApiError,
+    seq: u64,
+    poll_gen: u64,
+    session_gen: u64,
+    arm_retry_if_unarmed: bool,
+) {
+    handle.update_if(move |state, _tx| {
+        if with_host(|h| {
+            h.session_gen != session_gen || h.chat_detail_seq != seq || h.chat_poll_gen != poll_gen
+        }) {
+            return false;
+        }
+        handle_api_error(state, &err);
+        if state.chat.active_chat_id.as_deref() != Some(chat_id.as_str()) {
+            if is_terminal_poll_error(&err) {
+                cancel_chat_polling();
+                return true;
+            }
+            return false;
+        }
+        if !is_terminal_poll_error(&err)
+            && with_host(|h| {
+                h.chat_poll_gen == poll_gen
+                    && (arm_retry_if_unarmed || h.chat_poll_id.as_deref() == Some(chat_id.as_str()))
+            })
+        {
+            let warning_text = poll_connection_warning(state.locale);
+            let show_warning = with_host(|h| {
+                if h.chat_poll_gen == poll_gen {
+                    h.chat_poll_id = Some(chat_id);
+                    h.chat_poll_limit = limit;
+                    h.chat_poll_mode = ChatPollMode::Detail;
+                    h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                    if h.chat_poll_failures >= MAX_POLL_RETRIES
+                        && h.chat_connection_warning.is_none()
+                    {
+                        h.chat_connection_warning = Some(warning_text.clone());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            });
+            // Keep polling at the 30-second cap so a recovered connection or tab
+            // return always resumes checking an in-flight turn.
+            maybe_schedule_chat_poll();
+            if show_warning {
+                state.chat.on_load_older_failed(warning_text);
+                return true;
+            }
+            return false;
+        }
+        state.chat.on_load_older_failed(err.to_string());
+        if is_terminal_poll_error(&err) {
+            cancel_chat_polling();
+        }
+        true
+    });
+}
+
+fn spawn_fetch_chat_detail(chat_id: String, limit: u32, check_queue_on_idle: bool) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let (seq, poll_gen, session_gen) = with_host(|h| {
+        h.chat_detail_seq = h.chat_detail_seq.wrapping_add(1);
+        (h.chat_detail_seq, h.chat_poll_gen, h.session_gen)
+    });
+    let client = build_client();
+    spawn_local(async move {
+        match client.get_chat(&chat_id, Some(limit)).await {
+            Ok(detail) => {
+                match resolve_chat_detail_queue(
+                    &client,
+                    &chat_id,
+                    limit,
+                    detail,
+                    check_queue_on_idle,
+                )
+                .await
+                {
+                    Ok(prepared) => {
+                        apply_chat_detail_success(&handle, prepared, seq, poll_gen, session_gen);
+                    }
+                    Err(q_err) => {
+                        apply_chat_detail_terminal_error(
+                            &handle,
+                            q_err,
+                            seq,
+                            poll_gen,
+                            session_gen,
+                        );
+                    }
+                }
+            }
+            Err(err) if err.is_not_found() => {
+                let queue_res = client.get_queue().await;
+                if let Ok(q) = &queue_res
+                    && q.find_chat_entry(&chat_id).is_none()
+                {
+                    // `GET /api/queue` runs `pump_queue()`, which may have just dispatched this
+                    // chat. Re-check `GET /api/chats/<id>` once before treating 404 as absent.
+                    match client.get_chat(&chat_id, Some(limit)).await {
+                        Ok(detail) => {
+                            match resolve_chat_detail_queue(&client, &chat_id, limit, detail, false)
+                                .await
+                            {
+                                Ok(prepared) => {
+                                    apply_chat_detail_success(
+                                        &handle,
+                                        prepared,
+                                        seq,
+                                        poll_gen,
+                                        session_gen,
+                                    );
+                                }
+                                Err(q_err) => {
+                                    apply_chat_detail_terminal_error(
+                                        &handle,
+                                        q_err,
+                                        seq,
+                                        poll_gen,
+                                        session_gen,
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                        Err(re_err) if !re_err.is_not_found() => {
+                            apply_chat_detail_non_404_error(
+                                &handle,
+                                chat_id,
+                                limit,
+                                re_err,
+                                seq,
+                                poll_gen,
+                                session_gen,
+                                true,
+                            );
+                            return;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                handle.update_if(move |state, tx| {
+                    if with_host(|h| {
+                        h.session_gen != session_gen
+                            || h.chat_detail_seq != seq
+                            || h.chat_poll_gen != poll_gen
+                    }) {
+                        return false;
+                    }
+                    if state.chat.active_chat_id.as_deref() != Some(chat_id.as_str()) {
+                        return false;
+                    }
+                    let current_grace = with_host(|h| {
+                        if check_queue_on_idle
+                            && h.chat_poll_id.as_deref() != Some(chat_id.as_str())
+                            && h.chat_dispatch_404_grace == 0
+                            && queue_res.as_ref().is_ok_and(|q| q.active == Some(true))
+                        {
+                            h.chat_dispatch_404_grace = DISPATCH_404_GRACE_POLLS;
+                        }
+                        h.chat_dispatch_404_grace
+                    });
+                    let is_queued = state.chat.is_queued_for(&chat_id);
+                    match decide_chat_detail_404(&chat_id, &queue_res, current_grace, is_queued) {
+                        ChatDetail404Outcome::RestoreQueued { position, depth } => {
+                            state.chat.update_queued_position(&chat_id, position, depth);
+                            with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_poll_failures = 0;
+                                    h.chat_connection_warning = None;
+                                    h.chat_dispatch_404_grace = 0;
+                                    h.chat_idle_recheck_grace = 0;
+                                    h.chat_poll_id = Some(chat_id);
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Queued;
+                                }
+                            });
+                            maybe_schedule_chat_poll();
+                            true
+                        }
+                        ChatDetail404Outcome::RetryDispatchGrace => {
+                            with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_dispatch_404_grace =
+                                        h.chat_dispatch_404_grace.saturating_sub(1);
+                                    h.chat_poll_id = Some(chat_id);
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Detail;
+                                }
+                            });
+                            maybe_schedule_chat_poll();
+                            false
+                        }
+                        ChatDetail404Outcome::TerminalError => {
+                            if let Err(q_err) = &queue_res {
+                                handle_api_error(state, q_err);
+                            }
+                            cancel_chat_polling();
+                            true
+                        }
+                        ChatDetail404Outcome::RetryQueueBackoff => {
+                            let warning_text = poll_connection_warning(state.locale);
+                            let show_warning = with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_poll_id = Some(chat_id);
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Queued;
+                                    h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                                    if h.chat_poll_failures >= MAX_POLL_RETRIES
+                                        && h.chat_connection_warning.is_none()
+                                    {
+                                        h.chat_connection_warning = Some(warning_text.clone());
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            });
+                            maybe_schedule_chat_poll();
+                            if show_warning {
+                                state.chat.on_load_older_failed(warning_text);
+                                return true;
+                            }
+                            false
+                        }
+                        ChatDetail404Outcome::RetryDetailBackoff => {
+                            let warning_text = poll_connection_warning(state.locale);
+                            let show_warning = with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_poll_id = Some(chat_id);
+                                    h.chat_poll_limit = limit;
+                                    h.chat_poll_mode = ChatPollMode::Detail;
+                                    h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                                    if h.chat_poll_failures >= MAX_POLL_RETRIES
+                                        && h.chat_connection_warning.is_none()
+                                    {
+                                        h.chat_connection_warning = Some(warning_text.clone());
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            });
+                            maybe_schedule_chat_poll();
+                            if show_warning {
+                                state.chat.on_load_older_failed(warning_text);
+                                return true;
+                            }
+                            false
+                        }
+                        ChatDetail404Outcome::Unavailable => {
+                            cancel_chat_polling();
+                            let locale = state.locale;
+                            let changed = state.chat.on_conversation_unavailable(&chat_id, locale);
+                            if state.route == AppRoute::Chat {
+                                replace_route_url(tx, AppRoute::Chat, None, None, None);
+                            }
+                            flush_workspace_to_session_storage(state);
+                            spawn_refresh_chat_list_only();
+                            changed
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                apply_chat_detail_non_404_error(
+                    &handle,
+                    chat_id,
+                    limit,
+                    err,
+                    seq,
+                    poll_gen,
+                    session_gen,
+                    false,
+                );
             }
         }
     });
@@ -4113,10 +4730,14 @@ fn maybe_schedule_chat_poll() {
         }
         h.chat_poll_scheduled = true;
         h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+        let base_ms = match h.chat_poll_mode {
+            ChatPollMode::Queued => QUEUE_POLL_MS,
+            ChatPollMode::Detail => CHAT_POLL_MS,
+        };
         Some((
             h.chat_poll_gen,
             h.chat_poll_timer_gen,
-            next_poll_delay_ms(CHAT_POLL_MS, h.chat_poll_failures),
+            next_poll_delay_ms(base_ms, h.chat_poll_failures),
         ))
     });
     let Some((expected_epoch, expected_timer_gen, delay_ms)) = scheduled else {
@@ -4132,10 +4753,20 @@ fn maybe_schedule_chat_poll() {
             if !h.visible {
                 return None;
             }
-            h.chat_poll_id.clone().map(|cid| (cid, h.chat_poll_limit))
+            h.chat_poll_id.clone().map(|cid| {
+                (
+                    cid,
+                    h.chat_poll_limit,
+                    h.chat_poll_mode,
+                    h.chat_idle_recheck_grace > 0,
+                )
+            })
         });
-        if let Some((cid, limit)) = next {
-            spawn_fetch_chat_detail(cid, limit);
+        if let Some((cid, limit, mode, recheck_queue_on_idle)) = next {
+            match mode {
+                ChatPollMode::Queued => spawn_poll_queued_chat(cid, limit),
+                ChatPollMode::Detail => spawn_fetch_chat_detail(cid, limit, recheck_queue_on_idle),
+            }
         }
     });
     with_host(|h| {
@@ -4209,7 +4840,7 @@ fn spawn_send_chat_message(
             }
         };
         let origin_chat = chat_id;
-        handle.update_if(move |state, _tx| {
+        handle.update_if(move |state, tx| {
             if with_host(|h| h.session_gen != session_gen) {
                 return false;
             }
@@ -4227,17 +4858,12 @@ fn spawn_send_chat_message(
                         state.chat.active_chat_id.as_deref() == target_chat.as_deref();
                     if still_viewing {
                         if let Some(cid) = target_chat {
-                            with_host(|h| {
-                                h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
-                                h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
-                                h.chat_poll_timer = None;
-                                h.chat_poll_id = Some(cid);
-                                h.chat_poll_limit = limit;
-                                h.chat_poll_scheduled = false;
-                                h.chat_poll_failures = 0;
-                            });
+                            if state.route == AppRoute::Chat {
+                                push_route_url(tx, AppRoute::Chat, None, Some(&cid), None);
+                            }
+                            flush_workspace_to_session_storage(state);
+                            arm_chat_poll(cid, limit, poll_mode_for_receipt(receipt.queued));
                             spawn_refresh_chat_list_only();
-                            maybe_schedule_chat_poll();
                         }
                     } else {
                         // Refresh the conversation sidebar without hijacking selection (including
@@ -4275,14 +4901,25 @@ fn spawn_reply_chat_form(
     };
     spawn_local(async move {
         match client.reply_chat_form(&chat_id, &request_id, &req).await {
-            Ok(_) => {
+            Ok(receipt) => {
                 handle.update_if(move |state, _tx| {
                     if with_host(|h| h.session_gen != session_gen) {
                         return false;
                     }
-                    state.chat.on_form_reply_succeeded(&request_id);
+                    state.chat.on_form_reply_succeeded_with_receipt(
+                        &chat_id,
+                        &request_id,
+                        &receipt,
+                    );
                     let limit = state.chat.history_limit;
-                    spawn_fetch_chat_detail(chat_id, limit);
+                    if state.chat.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+                        if receipt.queued {
+                            arm_chat_poll(chat_id, limit, ChatPollMode::Queued);
+                        } else {
+                            spawn_fetch_chat_detail(chat_id, limit, false);
+                        }
+                    }
+                    kick_activity_poll();
                     true
                 });
             }
@@ -4317,14 +4954,25 @@ fn spawn_reply_chat_permission(
             .reply_chat_permission(&chat_id, &request_id, decision)
             .await
         {
-            Ok(_) => {
+            Ok(receipt) => {
                 handle.update_if(move |state, _tx| {
                     if with_host(|h| h.session_gen != session_gen) {
                         return false;
                     }
-                    state.chat.on_permission_reply_succeeded(&request_id);
+                    state.chat.on_permission_reply_succeeded_with_receipt(
+                        &chat_id,
+                        &request_id,
+                        &receipt,
+                    );
                     let limit = state.chat.history_limit;
-                    spawn_fetch_chat_detail(chat_id, limit);
+                    if state.chat.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+                        if receipt.queued {
+                            arm_chat_poll(chat_id, limit, ChatPollMode::Queued);
+                        } else {
+                            spawn_fetch_chat_detail(chat_id, limit, false);
+                        }
+                    }
+                    kick_activity_poll();
                     true
                 });
             }
@@ -4675,7 +5323,10 @@ fn spawn_poll_activity_tick(expected_gen: u64, session_gen: u64) {
                     if !valid {
                         return false;
                     }
-                    if matches!(err, ApiError::Unauthorized | ApiError::PasswordChangeRequired) {
+                    if matches!(
+                        err,
+                        ApiError::Unauthorized | ApiError::PasswordChangeRequired
+                    ) {
                         with_host(|h| {
                             h.activity_poll.in_flight = false;
                             h.activity_poll.refresh_pending = false;
@@ -4745,7 +5396,10 @@ fn spawn_fetch_activity() {
                     if with_host(|h| h.session_gen != session_gen || h.activity_seq != seq) {
                         return false;
                     }
-                    if matches!(err, ApiError::Unauthorized | ApiError::PasswordChangeRequired) {
+                    if matches!(
+                        err,
+                        ApiError::Unauthorized | ApiError::PasswordChangeRequired
+                    ) {
                         handle_api_error(state, &err);
                     }
                     state.apply_activity_error(err.to_string());
@@ -5300,8 +5954,7 @@ fn push_route_url(
     chat_id: Option<&str>,
     letter_week: Option<&str>,
 ) {
-    let (preserve_cpu, preserve_webgl2) =
-        with_host(|h| (h.preserve_cpu, h.preserve_webgl2));
+    let (preserve_cpu, preserve_webgl2) = with_host(|h| (h.preserve_cpu, h.preserve_webgl2));
     let url = format_web_url(
         route,
         edition_date,
@@ -5320,6 +5973,35 @@ fn push_route_url(
     });
     if should_push {
         let _ = tx.push_url(&url);
+    }
+}
+
+fn replace_route_url(
+    tx: &mut Tx,
+    route: AppRoute,
+    edition_date: Option<&str>,
+    chat_id: Option<&str>,
+    letter_week: Option<&str>,
+) {
+    let (preserve_cpu, preserve_webgl2) = with_host(|h| (h.preserve_cpu, h.preserve_webgl2));
+    let url = format_web_url(
+        route,
+        edition_date,
+        chat_id,
+        letter_week,
+        preserve_cpu,
+        preserve_webgl2,
+    );
+    let should_replace = with_host(|h| {
+        if h.last_pushed_url == url {
+            false
+        } else {
+            h.last_pushed_url = url.clone();
+            true
+        }
+    });
+    if should_replace {
+        let _ = tx.replace_url(&url);
     }
 }
 
