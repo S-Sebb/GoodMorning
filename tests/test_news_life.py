@@ -135,25 +135,88 @@ class NewsLifeSourcingTests(unittest.TestCase):
             news_life._wrong_place_pattern(sp_mo).search("Springfield, Illinois storm")
         )
 
-        # Multi-city regional feed (CBC BC) applies locality filtering for Vancouver & Victoria.
-        for city_str in (
-            "Vancouver, British Columbia, CA",
-            "Victoria, British Columbia, CA",
+        # Multi-city/county/regional feeds apply locality filtering (including Cambridge vs Peterborough).
+        for city_str, feed_name in (
+            ("Vancouver, British Columbia, CA", "CBC BC"),
+            ("Victoria, British Columbia, CA", "CBC BC"),
+            ("Cambridge, England, GB", "BBC Cambridgeshire"),
+            ("Edinburgh, Scotland, GB", "BBC Edinburgh"),
+            ("Oxford, England, GB", "BBC Oxford"),
+            ("Leeds, England, GB", "BBC Leeds"),
+            ("Liverpool, England, GB", "BBC Merseyside"),
+            ("Birmingham, England, GB", "BBC Birmingham"),
+            ("Glasgow, Scotland, GB", "BBC Glasgow"),
+            ("Melbourne, Victoria, AU", "ABC Melbourne"),
         ):
-            loc = news_life.resolve_location(city_str, "global", offline=True)
-            cbc = next(
-                f for f in news_life.build_life_feeds(loc) if f["name"] == "CBC BC"
-            )
-            self.assertTrue(cbc["location_terms"])
+            with self.subTest(city=city_str, feed=feed_name):
+                loc = news_life.resolve_location(city_str, "global", offline=True)
+                feed = next(
+                    f for f in news_life.build_life_feeds(loc) if f["name"] == feed_name
+                )
+                self.assertTrue(feed["location_terms"])
 
-        # Non-London UK wrong-place regex is case-insensitive and covers NH/CT/NJ/ME/VT/RI/DE/WV.
+        # Cambridge user must NOT receive a Peterborough disruption from BBC Cambridgeshire.
+        cam = news_life.resolve_location(
+            "Cambridge, England, GB", "global", offline=True
+        )
+        cam_feed = next(
+            f
+            for f in news_life.build_life_feeds(cam)
+            if f["name"] == "BBC Cambridgeshire"
+        )
+        cam_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0"><channel>
+          <item>
+            <title>Road closures announced in Peterborough city centre</title>
+            <link>https://www.bbc.co.uk/news/articles/peterborough1</link>
+            <description>Peterborough council closes roads for repairs.</description>
+            <pubDate>Thu, 08 Oct 2026 10:00:00 GMT</pubDate>
+          </item>
+          <item>
+            <title>Cambridge rail services disrupted after signal fault</title>
+            <link>https://www.bbc.co.uk/news/articles/cambridge1</link>
+            <description>Commuters in Cambridge face delays.</description>
+            <pubDate>Thu, 08 Oct 2026 10:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>"""
+        cam_items = news_life.fetch_life_rss(
+            cam_feed["url"],
+            8,
+            lambda url, timeout: cam_xml,
+            location_terms=cam_feed["location_terms"],
+            wrong_place_re=cam_feed["wrong_place_re"],
+        )
+        self.assertEqual(
+            [i["title"] for i in cam_items],
+            ["Cambridge rail services disrupted after signal fault"],
+        )
+
+        # 2-letter postal codes stay strictly uppercase so English prose ("London, in ...", "London, on ...")
+        # is never rejected, while actual state/province codes and full names ARE rejected.
+        lon_uk = news_life.resolve_location(
+            "London, England, GB", "global", offline=True
+        )
+        lon_re = news_life._wrong_place_pattern(lon_uk)
+        self.assertIsNone(lon_re.search("London, in a severe weather warning"))
+        self.assertIsNone(lon_re.search("London, on Monday morning"))
+        self.assertIsNone(lon_re.search("London, or nearby boroughs"))
+        self.assertIsNotNone(lon_re.search("London, ON transit strike"))
+        self.assertIsNotNone(lon_re.search("london, ontario weather alert"))
+
+        cam_re = news_life._wrong_place_pattern(cam)
+        self.assertIsNotNone(cam_re.search("CAMBRIDGE, MA snow emergency"))
+        self.assertIsNotNone(cam_re.search("Cambridge, MA snow emergency"))
+        self.assertIsNone(cam_re.search("Cambridge, in severe weather warning"))
+
         man_uk = news_life.resolve_location(
             "Manchester, England, GB", "global", offline=True
         )
         man_re = news_life._wrong_place_pattern(man_uk)
-        for state in ("nh", "CT", "nj", "ME", "vt", "RI", "de", "WV"):
+        for state in ("NH", "CT", "NJ", "ME", "VT", "RI", "DE", "WV"):
             with self.subTest(state=state):
-                self.assertTrue(man_re.search(f"manchester, {state} road closure"))
+                self.assertIsNotNone(man_re.search(f"manchester, {state} road closure"))
+        self.assertIsNotNone(man_re.search("manchester, new hampshire road closure"))
+        self.assertIsNone(man_re.search("Manchester, me and my commute"))
 
     def test_chinese_pinyin_homonyms_resolve_by_province_and_coordinates(self):
         cases = [

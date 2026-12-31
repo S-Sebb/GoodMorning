@@ -341,7 +341,8 @@ _CA_PROVINCES = {
 }
 
 # Live-verified curated city/metro regional RSS feeds.
-# Feeds with multi_city=True span multiple distinct cities/provinces and apply locality filtering.
+# Feeds with multi_city=True cover a county, province, or multi-city region beyond a single metro
+# and apply locality filtering so residents do not receive unrelated towns' disruptions.
 _CURATED_CITY_FEEDS = {
     ("GB", "london"): [
         {
@@ -357,6 +358,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/manchester/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "salford"): [
@@ -374,6 +376,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/birmingham_and_black_country/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "bristol"): [
@@ -382,6 +385,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/bristol/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "bath"): [
@@ -399,6 +403,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/leeds_and_west_yorkshire/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "liverpool"): [
@@ -407,6 +412,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/merseyside/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "cambridge"): [
@@ -415,6 +421,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/cambridgeshire/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "oxford"): [
@@ -423,6 +430,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/oxford/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "edinburgh"): [
@@ -431,6 +439,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/scotland/edinburgh_east_and_fife/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "glasgow"): [
@@ -439,6 +448,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/scotland/glasgow_and_west/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "toronto"): [
@@ -473,6 +483,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-montreal",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "montréal"): [
@@ -481,6 +492,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-montreal",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "calgary"): [
@@ -489,6 +501,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-calgary",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "ottawa"): [
@@ -497,6 +510,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-ottawa",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("AU", "melbourne"): [
@@ -505,6 +519,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.abc.net.au/news/feed/54242/rss.xml",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
 }
@@ -1013,6 +1028,26 @@ def _needs_admin1_in_query(location):
     return True
 
 
+def _compile_wrong_place_re(city, upper_codes, full_names):
+    """Match city (case-insensitive) followed by ', ' and either a strictly uppercase
+    2-letter postal code or a case-insensitive full state/province/country name.
+
+    Keeping 2-letter codes case-sensitive prevents English prose like
+    'London, in a severe weather warning' or 'London, on Monday' from matching IN/ON.
+    """
+    escaped = re.escape(city)
+    branches = []
+    if upper_codes:
+        codes = "|".join(re.escape(c) for c in sorted(set(upper_codes)))
+        branches.append(f"(?:{codes})")
+    if full_names:
+        names = "|".join(re.escape(n) for n in sorted(set(full_names)))
+        branches.append(f"(?i:{names})")
+    if not branches:
+        return None
+    return re.compile(rf"\b(?i:{escaped})\s*,\s*(?:{'|'.join(branches)})\b")
+
+
 def _wrong_place_pattern(location):
     """Filter out obvious homonym cities in other states/provinces/countries."""
     city = (location.get("city") or "").strip()
@@ -1020,51 +1055,43 @@ def _wrong_place_pattern(location):
     admin1 = (location.get("admin1") or "").strip()
     if not city or not country:
         return None
-    escaped = re.escape(city)
     all_us_codes = sorted(_US_STATES.values())
     all_ca_codes = sorted(set(_CA_PROVINCES.values()))
+    all_us_names = sorted(_US_STATES.keys())
+    all_ca_names = sorted(_CA_PROVINCES.keys())
 
     if country == "GB":
-        us_ca_tokens = [
-            *all_us_codes,
-            "Ohio",
-            "Kentucky",
-            "Texas",
-            "Arkansas",
-            "Ontario",
-            "Alberta",
-            "British Columbia",
-            "Nova Scotia",
-            *all_ca_codes,
-        ]
-        joined = "|".join(re.escape(tok) for tok in us_ca_tokens)
-        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+        return _compile_wrong_place_re(
+            city,
+            [*all_us_codes, *all_ca_codes],
+            [*all_us_names, *all_ca_names],
+        )
 
     if country == "US":
         own_norm = admin1.casefold()
         own_code = _US_STATES.get(own_norm, admin1.upper() if len(admin1) == 2 else "")
-        other_tokens = ["UK", "England", "Ontario", "Alberta", "Nova Scotia", "BC"]
+        codes = ["UK", *all_ca_codes]
+        names = ["England", "Scotland", "Wales", *all_ca_names]
         if own_code:
             for name, code in _US_STATES.items():
                 if code != own_code:
-                    other_tokens.append(code)
-                    other_tokens.append(name)
-        joined = "|".join(re.escape(tok) for tok in other_tokens)
-        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+                    codes.append(code)
+                    names.append(name)
+        return _compile_wrong_place_re(city, codes, names)
 
     if country == "CA":
         own_norm = admin1.casefold()
         own_code = _CA_PROVINCES.get(
             own_norm, admin1.upper() if len(admin1) == 2 else ""
         )
-        other_tokens = ["UK", "England", *all_us_codes, "Ohio", "Kentucky"]
+        codes = ["UK", *all_us_codes]
+        names = ["England", "Scotland", "Wales", *all_us_names]
         if own_code:
             for name, code in _CA_PROVINCES.items():
                 if code != own_code:
-                    other_tokens.append(code)
-                    other_tokens.append(name)
-        joined = "|".join(re.escape(tok) for tok in other_tokens)
-        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+                    codes.append(code)
+                    names.append(name)
+        return _compile_wrong_place_re(city, codes, names)
 
     return None
 
