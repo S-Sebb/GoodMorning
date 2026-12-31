@@ -220,19 +220,25 @@ class PublisherBoundaryTests(unittest.TestCase):
 
         payload = io.BytesIO()
         Image.new("RGB", (64, 48), "green").save(payload, format="PNG")
-        first, second, plain = (
+        first, second, third, fourth, plain = (
             "https://slow.example/a",
             "https://slow.example/b",
-            "https://other.example/c",
+            "https://refuse.example/c",
+            "https://refuse.example/d",
+            "https://other.example/e",
         )
         hints = {
             first: "https://img.example/a.png",
             second: "https://img.example/b.png",
         }
 
-        def fetch(url, limit, deadline):
+        def fetch(url, limit, deadline, *args, **kwargs):
             if url.startswith("https://slow.example/"):
-                raise TimeoutError("The read operation timed out")
+                raise AssertionError(
+                    "Hint-first must skip article HTML when hint works"
+                )
+            if url.startswith("https://refuse.example/"):
+                raise images.PublisherStatus(403)
             if url == plain:
                 return b"<p>No metadata</p>", "text/html; charset=utf-8", url
             return payload.getvalue(), "image/png", url
@@ -247,17 +253,228 @@ class PublisherBoundaryTests(unittest.TestCase):
             ),
         ):
             receipt = images.cache_previews(
-                [first, second, plain], Path(directory), hints=hints
+                [first, second, third, fourth, plain], Path(directory), hints=hints
             )
         self.assertEqual(
             [receipt[url]["status"] for url in (first, second)], ["cached", "cached"]
         )
         self.assertEqual(receipt[first]["image_source"], "feed")
+        self.assertEqual(receipt[second]["image_source"], "feed")
+        self.assertEqual(receipt[third]["status"], "unavailable")
+        self.assertEqual(receipt[fourth]["status"], "unavailable")
+        self.assertIn("earlier preview request", receipt[fourth]["reason"])
         self.assertEqual(receipt[plain]["status"], "unavailable")
         self.assertEqual(
             [call.args[0] for call in fetched.call_args_list],
-            [first, hints[first], hints[second], plain],
+            [hints[first], hints[second], third, plain],
         )
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PIL"), "Optional Pillow dependency not installed"
+    )
+    def test_hint_failure_falls_back_to_html_without_poisoning_article_host(self):
+        from PIL import Image
+
+        payload = io.BytesIO()
+        Image.new("RGB", (64, 48), "blue").save(payload, format="PNG")
+        first = "https://paper.example/one"
+        second = "https://paper.example/two"
+        hints = {first: "https://broken-cdn.example/one.jpg"}
+
+        def fetch(url, limit, deadline, *args, **kwargs):
+            if url == hints[first]:
+                raise images.PublisherStatus(403)
+            if url in (first, second):
+                return (
+                    b'<meta property="og:image:secure_url" content="https://paper.example/pic.png">',
+                    "text/html; charset=utf-8",
+                    url,
+                )
+            return payload.getvalue(), "image/png", url
+
+        with (
+            tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory,
+            patch.object(images, "fetch_public", side_effect=fetch),
+            patch.object(
+                images,
+                "ThreadPoolExecutor",
+                lambda max_workers: concurrent.futures.ThreadPoolExecutor(1),
+            ),
+        ):
+            receipt = images.cache_previews(
+                [first, second], Path(directory), hints=hints
+            )
+        self.assertEqual(receipt[first]["status"], "cached")
+        self.assertEqual(receipt[second]["status"], "cached")
+        self.assertNotIn("image_source", receipt[first])
+
+    def test_preview_metadata_extended_sources_and_priority(self):
+        def parse(markup):
+            p = images.PreviewMetadata()
+            p.feed(markup)
+            return p.image
+
+        # Priority: og:image:secure_url > og:image > twitter:image > link[rel=image_src] > JSON-LD
+        self.assertEqual(
+            parse(
+                '<script type="application/ld+json">{"image":"https://ex.com/ld.jpg"}</script>'
+                '<link rel="image_src" href="https://ex.com/link.jpg">'
+                '<meta name="twitter:image" content="https://ex.com/tw.jpg">'
+                '<meta property="og:image" content="http://ex.com/insecure-og.jpg">'
+                '<meta property="og:image:secure_url" content="https://ex.com/sec.jpg">'
+            ),
+            "https://ex.com/sec.jpg",
+        )
+        self.assertEqual(
+            parse(
+                '<link rel="image_src" href="https://ex.com/link.jpg">'
+                '<meta name="twitter:image" content="https://ex.com/tw.jpg">'
+                '<meta property="og:image" content="https://ex.com/og.jpg">'
+            ),
+            "https://ex.com/og.jpg",
+        )
+        self.assertEqual(
+            parse('<link rel="image_src" href="https://ex.com/link.jpg">'),
+            "https://ex.com/link.jpg",
+        )
+        self.assertEqual(
+            parse(
+                '<script type="application/ld+json">not valid json</script>'
+                '<script type="application/ld+json">'
+                '{"@graph":[{"@type":"NewsArticle","image":[{"@type":"ImageObject","url":"https://ex.com/graph.jpg"}]}]}'
+                "</script>"
+            ),
+            "https://ex.com/graph.jpg",
+        )
+        self.assertEqual(
+            parse(
+                '<script type="application/ld+json">{"image":"https://ex.com/str.jpg"}</script>'
+            ),
+            "https://ex.com/str.jpg",
+        )
+        # Oversized JSON-LD script is safely ignored without raising.
+        huge = '{"image":"https://ex.com/huge.jpg","pad":"' + ("x" * 200_000) + '"}'
+        self.assertIsNone(parse(f'<script type="application/ld+json">{huge}</script>'))
+
+    def test_fetch_public_sends_accept_and_language_headers(self):
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        response = unittest.mock.Mock(status=200)
+        response.getheader.side_effect = lambda name, default=None: {
+            "Content-Length": "4",
+            "Content-Type": "text/html",
+        }.get(name, default)
+        response.read.side_effect = [b"body", b""]
+        connection = unittest.mock.Mock()
+        connection.sock = unittest.mock.Mock()
+        connection.getresponse.return_value = response
+
+        with (
+            patch.object(images.socket, "getaddrinfo", return_value=answer),
+            patch.object(images, "PinnedHTTPS", return_value=connection),
+        ):
+            images.fetch_public("https://example.org/a", 1000, time.monotonic() + 10)
+            html_headers = connection.request.call_args.kwargs["headers"]
+            response.read.side_effect = [b"body", b""]
+            images.fetch_public(
+                "https://example.org/img.webp",
+                1000,
+                time.monotonic() + 10,
+                images.IMAGE_ACCEPT,
+            )
+            img_headers = connection.request.call_args.kwargs["headers"]
+
+        self.assertEqual(html_headers["Accept"], images.HTML_ACCEPT)
+        self.assertEqual(img_headers["Accept"], images.IMAGE_ACCEPT)
+        self.assertEqual(html_headers["Accept-Language"], "en-US,en;q=0.9")
+        self.assertNotIn("Cookie", html_headers)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PIL"), "Optional Pillow dependency not installed"
+    )
+    def test_budget_exhausted_not_persisted_and_timeout_uses_short_backoff(self):
+        budget_url = "https://budget.example/a"
+        timeout_url = "https://timeout.example/b"
+        forbidden_url = "https://blocked.example/c"
+
+        def fetch(url, limit, deadline, *args, **kwargs):
+            if url == budget_url:
+                raise images.BudgetExhausted("Article preview budget exhausted")
+            if url == timeout_url:
+                raise TimeoutError("Read timed out")
+            raise images.PublisherStatus(403)
+
+        with (
+            tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory,
+            patch.object(images.time, "time", return_value=10_000.0),
+            patch.object(images, "fetch_public", side_effect=fetch),
+        ):
+            root = Path(directory)
+            receipt = images.cache_previews(
+                [budget_url, timeout_url, forbidden_url], root
+            )
+            saved = json.loads((root / "manifest.json").read_text())
+
+        self.assertEqual(receipt[budget_url]["status"], "unavailable")
+        self.assertNotIn(budget_url, saved)
+        self.assertEqual(saved[timeout_url]["retry_after"], 10_060.0)
+        self.assertEqual(saved[forbidden_url]["retry_after"], 13_600.0)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PIL"), "Optional Pillow dependency not installed"
+    )
+    def test_transient_hint_timeout_not_masked_by_article_403_lockout(self):
+        url = "https://www.theguardian.com/world/story"
+        hint = "https://i.guim.co.uk/img/media/story.jpg"
+
+        def fetch(target_url, limit, deadline, *args, **kwargs):
+            if target_url == hint:
+                raise TimeoutError("CDN read timed out")
+            raise images.PublisherStatus(403)
+
+        with (
+            tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory,
+            patch.object(images.time, "time", return_value=20_000.0),
+            patch.object(images, "fetch_public", side_effect=fetch),
+        ):
+            root = Path(directory)
+            receipt = images.cache_previews([url], root, hints={url: hint})
+            saved = json.loads((root / "manifest.json").read_text())
+
+        self.assertEqual(receipt[url]["status"], "unavailable")
+        self.assertEqual(saved[url]["retry_after"], 20_060.0)
+
+    def test_html_news_card_falls_back_to_second_citation_image(self):
+        from goodmorning.briefings import briefing_glance
+        from goodmorning.briefings.briefing_document import render_block
+
+        refs = [
+            ["Reuters", "https://www.reuters.com/ai-story"],
+            ["The Guardian", "https://www.theguardian.com/ai-story"],
+        ]
+        block = [
+            "news",
+            "AI",
+            [["Story headline", "Story summary", refs]],
+        ]
+        cached = {
+            "https://www.theguardian.com/ai-story": {
+                "src": "media/abc.webp",
+                "width": 640,
+                "height": 360,
+                "alt": "Guardian photo",
+            }
+        }
+        rendered = render_block(block, cached, "2026-10-08")
+        self.assertIn("media/abc.webp", rendered)
+        self.assertIn("The Guardian", rendered)
+        self.assertNotIn("text-only", rendered)
+
+        glance_html = briefing_glance.story(
+            "Story headline", "Story summary", refs, "AI", "", cached
+        )
+        self.assertIn("media/abc.webp", glance_html)
+        self.assertIn("has-pic", glance_html)
+        self.assertIn("The Guardian", glance_html)
 
     def test_private_protocols_addresses_and_credentials_are_refused(self):
         for url in (

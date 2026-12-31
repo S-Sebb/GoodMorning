@@ -25,7 +25,9 @@ use gm_app::{AppCommand, GoodMorningAppState, MaintenanceOverlay};
 use gm_briefing::{BriefingAction, BriefingSource};
 use gm_chat::{ChatAction, should_auto_resume_chat};
 use gm_core::appearance::{AppRoute, EditionKind};
-use gm_core::briefing::{BriefingBlock, BriefingRegenerateRequest, BriefingSection, PreviewResponse};
+use gm_core::briefing::{
+    BriefingBlock, BriefingRegenerateRequest, BriefingSection, PreviewResponse,
+};
 use gm_core::chat::{
     ChatMode, ChatSendRequest, ChatSettingClaimRequest, ChatStartRequest, FormReplyRequest,
 };
@@ -49,6 +51,12 @@ const ACTIVITY_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const MAX_CACHED_MEDIA_ENTRIES: usize = 64;
 const MAX_BRIEFING_MEDIA_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BriefingMediaTarget {
+    primary: String,
+    fallback: Option<String>,
+}
+
 #[derive(Debug)]
 enum MediaTask {
     Fetch {
@@ -56,6 +64,7 @@ enum MediaTask {
         kind: EditionKind,
         offline: bool,
         url: String,
+        fallback_url: Option<String>,
     },
     Shutdown,
 }
@@ -67,12 +76,46 @@ fn now_epoch_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
-    let mut urls = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_url = |raw: &str| {
-        if raw.starts_with('/') && !raw.starts_with("//") && seen.insert(raw.to_string()) {
-            urls.push(raw.to_string());
+fn is_local_media_path(raw: &str) -> bool {
+    raw.starts_with('/') && !raw.starts_with("//")
+}
+
+fn is_valid_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > MAX_BRIEFING_MEDIA_BYTES {
+        return false;
+    }
+    let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+    let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let is_gif = bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a");
+    let is_bmp = bytes.starts_with(b"BM");
+    let is_isobmff = bytes.len() >= 12 && &bytes[4..8] == b"ftyp";
+    is_webp || is_png || is_jpeg || is_gif || is_bmp || is_isobmff
+}
+
+fn collect_briefing_media_targets(sections: &[BriefingSection]) -> Vec<BriefingMediaTarget> {
+    let mut targets: Vec<BriefingMediaTarget> = Vec::new();
+    let mut index_by_primary: HashMap<String, usize> = HashMap::new();
+    let mut push_image = |small_src: Option<&str>, src: &str| {
+        let valid_small = small_src.filter(|s| is_local_media_path(s));
+        let valid_src = is_local_media_path(src).then_some(src);
+        let (primary, fallback) = match valid_small {
+            Some(small) => (
+                small.to_string(),
+                valid_src.filter(|s| *s != small).map(str::to_string),
+            ),
+            None => match valid_src {
+                Some(full) => (full.to_string(), None),
+                None => return,
+            },
+        };
+        if let Some(&idx) = index_by_primary.get(&primary) {
+            if targets[idx].fallback.is_none() && fallback.is_some() {
+                targets[idx].fallback = fallback;
+            }
+        } else {
+            index_by_primary.insert(primary.clone(), targets.len());
+            targets.push(BriefingMediaTarget { primary, fallback });
         }
     };
     for section in sections {
@@ -81,21 +124,21 @@ fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
                 BriefingBlock::News(news) => {
                     for item in &news.stories {
                         if let Some(img) = item.image.as_ref() {
-                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                            push_image(img.small_src.as_deref(), &img.src);
                         }
                     }
                 }
                 BriefingBlock::Episodes(episodes) => {
                     for item in &episodes.items {
                         if let Some(img) = item.image.as_ref() {
-                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                            push_image(img.small_src.as_deref(), &img.src);
                         }
                     }
                 }
                 BriefingBlock::Deals(deals) => {
                     for item in &deals.items {
                         if let Some(img) = item.image.as_ref() {
-                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                            push_image(img.small_src.as_deref(), &img.src);
                         }
                     }
                 }
@@ -103,7 +146,66 @@ fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
             }
         }
     }
-    urls
+    targets
+}
+
+#[cfg(test)]
+fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
+    collect_briefing_media_targets(sections)
+        .into_iter()
+        .map(|t| t.primary)
+        .collect()
+}
+
+fn decodes_as_valid_image(cache: &rune::ImageCache, bytes: Arc<[u8]>) -> bool {
+    if !is_valid_image_bytes(&bytes) {
+        return false;
+    }
+    let probe = cache.load_scaled(bytes, 180.0, 2.0);
+    let _ = probe.wait();
+    probe.error().is_none() && probe.is_ready()
+}
+
+fn evict_errored_briefing_media(
+    state: &mut GoodMorningAppState,
+    shared: &Arc<Mutex<WorkerShared>>,
+    kind: EditionKind,
+    offline: bool,
+    record_failed: bool,
+) {
+    let errored: Vec<(String, rune::ImageId)> = briefing_view_ref(state, kind, offline)
+        .loaded_media
+        .iter()
+        .filter(|(_, img)| img.error().is_some())
+        .map(|(url, img)| (url.clone(), img.id()))
+        .collect();
+    if errored.is_empty() {
+        return;
+    }
+    let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+    let session_gen = sh.session_gen;
+    for (url, id) in errored {
+        briefing_view_mut(state, kind, offline)
+            .loaded_media
+            .remove(&url);
+        sh.media_bytes.remove(&url);
+        if record_failed {
+            sh.media_failed.insert((session_gen, kind, offline, url));
+        }
+        if let Some(reg) = state.assets.as_ref() {
+            reg.cache.evict(id);
+        }
+    }
+}
+
+fn clear_briefing_media_failures(
+    shared: &Arc<Mutex<WorkerShared>>,
+    kind: EditionKind,
+    offline: bool,
+) {
+    let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+    sh.media_failed
+        .retain(|(_, k, off, _)| !(*k == kind && *off == offline));
 }
 
 fn briefing_view_mut(
@@ -141,11 +243,14 @@ fn queue_briefing_media_after_apply(
     kind: EditionKind,
     offline: bool,
 ) {
-    let urls = {
+    // Evict any errored handles from loaded_media + media_bytes and mark them failed so we
+    // immediately enqueue the `src` fallback instead of getting stuck on corrupt cached bytes.
+    evict_errored_briefing_media(state, shared, kind, offline, true);
+    let targets = {
         let view = briefing_view_ref(state, kind, offline);
-        collect_briefing_media_urls(view.sections())
+        collect_briefing_media_targets(view.sections())
     };
-    if urls.is_empty() {
+    if targets.is_empty() {
         return;
     }
     let mut ready_bytes: Vec<(String, Arc<[u8]>)> = Vec::new();
@@ -154,16 +259,50 @@ fn queue_briefing_media_after_apply(
         let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
         let session_gen = sh.session_gen;
         let view = briefing_view_ref(state, kind, offline);
-        for url in urls {
-            if view.loaded_media.contains_key(&url) {
+        for target in targets {
+            let primary_loaded = view
+                .loaded_media
+                .get(&target.primary)
+                .is_some_and(|img| img.error().is_none());
+            let fallback_loaded = target.fallback.as_deref().is_some_and(|fb| {
+                view.loaded_media
+                    .get(fb)
+                    .is_some_and(|img| img.error().is_none())
+            });
+            if primary_loaded || fallback_loaded {
                 continue;
             }
-            if let Some(bytes) = sh.media_bytes.get(&url).cloned() {
-                ready_bytes.push((url, bytes));
+            if let Some(bytes) = sh.media_bytes.get(&target.primary).cloned() {
+                ready_bytes.push((target.primary, bytes));
                 continue;
             }
-            let key = (session_gen, kind, offline, url.clone());
-            if sh.media_failed.contains(&key) || !sh.media_in_flight.insert(key) {
+            let primary_key = (session_gen, kind, offline, target.primary.clone());
+            if sh.media_failed.contains(&primary_key) {
+                if let Some(fb) = target.fallback {
+                    if let Some(bytes) = sh.media_bytes.get(&fb).cloned() {
+                        ready_bytes.push((fb, bytes));
+                        continue;
+                    }
+                    let fb_key = (session_gen, kind, offline, fb.clone());
+                    if !sh.media_failed.contains(&fb_key)
+                        && sh.media_in_flight.insert(fb_key)
+                        && let Some(tx) = sh.media_tx.as_ref().cloned()
+                    {
+                        to_fetch.push((
+                            tx,
+                            MediaTask::Fetch {
+                                session_gen,
+                                kind,
+                                offline,
+                                url: fb,
+                                fallback_url: None,
+                            },
+                        ));
+                    }
+                }
+                continue;
+            }
+            if !sh.media_in_flight.insert(primary_key) {
                 continue;
             }
             if let Some(tx) = sh.media_tx.as_ref().cloned() {
@@ -173,7 +312,8 @@ fn queue_briefing_media_after_apply(
                         session_gen,
                         kind,
                         offline,
-                        url,
+                        url: target.primary,
+                        fallback_url: target.fallback,
                     },
                 ));
             }
@@ -188,7 +328,7 @@ fn queue_briefing_media_after_apply(
             .collect();
         let target = briefing_view_mut(state, kind, offline);
         for (url, img) in decoded {
-            target.loaded_media.entry(url).or_insert(img);
+            target.loaded_media.insert(url, img);
         }
     }
     for (tx, task) in to_fetch {
@@ -197,6 +337,7 @@ fn queue_briefing_media_after_apply(
             kind,
             offline,
             ref url,
+            ..
         } = task
             && tx.send(task.clone_for_retry()).is_err()
         {
@@ -215,13 +356,64 @@ impl MediaTask {
                 kind,
                 offline,
                 url,
+                fallback_url,
             } => MediaTask::Fetch {
                 session_gen: *session_gen,
                 kind: *kind,
                 offline: *offline,
                 url: url.clone(),
+                fallback_url: fallback_url.clone(),
             },
             MediaTask::Shutdown => MediaTask::Shutdown,
+        }
+    }
+}
+
+fn fetch_one_media_url(
+    transport: &AndroidHttpTransport,
+    decode_cache: &rune::ImageCache,
+    shared: &Arc<Mutex<WorkerShared>>,
+    session_gen: u64,
+    kind: EditionKind,
+    offline: bool,
+    url: &str,
+) -> Option<Arc<[u8]>> {
+    let res = transport.fetch_bytes(url);
+    match res {
+        Ok(bytes) => {
+            let arc: Arc<[u8]> = Arc::from(bytes);
+            if decodes_as_valid_image(decode_cache, Arc::clone(&arc)) {
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.to_string());
+                sh.media_in_flight.remove(&key);
+                if sh.session_gen != session_gen {
+                    None
+                } else {
+                    if sh.media_bytes.len() >= MAX_CACHED_MEDIA_ENTRIES {
+                        sh.media_bytes.clear();
+                    }
+                    sh.media_bytes.insert(url.to_string(), arc.clone());
+                    Some(arc)
+                }
+            } else {
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.to_string());
+                sh.media_in_flight.remove(&key);
+                sh.media_bytes.remove(url);
+                if sh.session_gen == session_gen {
+                    sh.media_failed.insert(key);
+                }
+                None
+            }
+        }
+        Err(_) => {
+            let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let key = (session_gen, kind, offline, url.to_string());
+            sh.media_in_flight.remove(&key);
+            if sh.session_gen == session_gen {
+                sh.media_failed.insert(key);
+            }
+            None
         }
     }
 }
@@ -233,6 +425,7 @@ fn run_media_loop(
     shared: Arc<Mutex<WorkerShared>>,
     shutdown: Arc<AtomicBool>,
 ) {
+    let decode_cache = rune::ImageCache::new(Arc::new(|| {}));
     while !shutdown.load(Ordering::Acquire)
         && let Ok(task) = rx.recv()
     {
@@ -244,6 +437,7 @@ fn run_media_loop(
             kind,
             offline,
             url,
+            fallback_url,
         } = task
         else {
             break;
@@ -254,44 +448,67 @@ fn run_media_loop(
                 .remove(&(session_gen, kind, offline, url));
             continue;
         }
-        let res = transport.fetch_bytes(&url);
-        let accepted = match res {
-            Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_BRIEFING_MEDIA_BYTES => {
-                let arc: Arc<[u8]> = Arc::from(bytes);
+        let mut accepted: Option<(String, Arc<[u8]>)> = fetch_one_media_url(
+            &transport,
+            &decode_cache,
+            &shared,
+            session_gen,
+            kind,
+            offline,
+            &url,
+        )
+        .map(|bytes| (url.clone(), bytes));
+        if accepted.is_none()
+            && let Some(fb) = fallback_url.filter(|fb| fb != &url)
+            && current_session_gen(&shared) == session_gen
+        {
+            let cached_or_claim = {
                 let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
-                let key = (session_gen, kind, offline, url.clone());
-                sh.media_in_flight.remove(&key);
                 if sh.session_gen != session_gen {
                     None
+                } else if let Some(bytes) = sh.media_bytes.get(&fb).cloned() {
+                    Some(Ok(bytes))
                 } else {
-                    if sh.media_bytes.len() >= MAX_CACHED_MEDIA_ENTRIES {
-                        sh.media_bytes.clear();
+                    let fb_key = (session_gen, kind, offline, fb.clone());
+                    if !sh.media_failed.contains(&fb_key) && sh.media_in_flight.insert(fb_key) {
+                        Some(Err(()))
+                    } else {
+                        None
                     }
-                    sh.media_bytes.insert(url.clone(), arc.clone());
-                    Some(arc)
                 }
-            }
-            Ok(_) | Err(_) => {
-                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
-                let key = (session_gen, kind, offline, url.clone());
-                sh.media_in_flight.remove(&key);
-                if sh.session_gen == session_gen {
-                    sh.media_failed.insert(key);
+            };
+            match cached_or_claim {
+                Some(Ok(bytes)) => {
+                    accepted = Some((fb, bytes));
                 }
-                None
+                Some(Err(())) => {
+                    accepted = fetch_one_media_url(
+                        &transport,
+                        &decode_cache,
+                        &shared,
+                        session_gen,
+                        kind,
+                        offline,
+                        &fb,
+                    )
+                    .map(|bytes| (fb, bytes));
+                }
+                None => {}
             }
-        };
-        if let Some(bytes) = accepted {
+        }
+        if let Some((loaded_url, bytes)) = accepted {
             let shared_ui = Arc::clone(&shared);
             handle.update_if(move |s, _| {
                 if current_session_gen(&shared_ui) != session_gen {
                     return false;
                 }
-                let still_referenced = collect_briefing_media_urls(
-                    briefing_view_ref(s, kind, offline).sections(),
-                )
-                .iter()
-                .any(|u| u == &url);
+                let still_referenced =
+                    collect_briefing_media_targets(briefing_view_ref(s, kind, offline).sections())
+                        .iter()
+                        .any(|t| {
+                            t.primary == loaded_url
+                                || t.fallback.as_deref() == Some(loaded_url.as_str())
+                        });
                 if !still_referenced {
                     return false;
                 }
@@ -302,7 +519,7 @@ fn run_media_loop(
                     reg.cache.load_scaled(bytes, 180.0, 2.0)
                 };
                 let target = briefing_view_mut(s, kind, offline);
-                target.loaded_media.insert(url, img);
+                target.loaded_media.insert(loaded_url, img);
                 true
             });
         }
@@ -310,9 +527,8 @@ fn run_media_loop(
 }
 
 fn is_url_active_in_activity(urls: &[String], chat_id: &str) -> bool {
-    urls.iter().any(|u| {
-        u.contains(&format!("id={chat_id}")) || u.ends_with(&format!("/{chat_id}"))
-    })
+    urls.iter()
+        .any(|u| u.contains(&format!("id={chat_id}")) || u.ends_with(&format!("/{chat_id}")))
 }
 
 /// Messages sent from Rune's UI thread / JNI hooks to the background HTTP worker thread.
@@ -983,7 +1199,8 @@ fn run_worker_loop(
                             "Could not start the upload. Try again.",
                             "无法开始上传，请再试一次。",
                         );
-                        s.chat.on_upload_failed(err_origin.as_deref(), &err_uid, msg);
+                        s.chat
+                            .on_upload_failed(err_origin.as_deref(), &err_uid, msg);
                         true
                     });
                 }
@@ -1121,13 +1338,25 @@ fn run_worker_loop(
                                     && let Ok(list) = block_on_immediate(client.list_chats())
                                 {
                                     let now = now_epoch_secs();
-                                    let auto_first = list.chats.iter().max_by(|a, b| a.active.total_cmp(&b.active)).and_then(|top| {
-                                        let is_act = is_url_active_in_activity(&activity_urls, &top.id);
-                                        should_auto_resume_chat(top, now, is_act, setup_incomplete)
+                                    let auto_first = list
+                                        .chats
+                                        .iter()
+                                        .max_by(|a, b| a.active.total_cmp(&b.active))
+                                        .and_then(|top| {
+                                            let is_act =
+                                                is_url_active_in_activity(&activity_urls, &top.id);
+                                            should_auto_resume_chat(
+                                                top,
+                                                now,
+                                                is_act,
+                                                setup_incomplete,
+                                            )
                                             .then(|| top.id.clone())
-                                    });
-                                    shared.lock().unwrap_or_else(|p| p.into_inner()).loaded_chats =
-                                        true;
+                                        });
+                                    shared
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .loaded_chats = true;
                                     // List-only + read-only detail prefetch: never call mark_chat_seen.
                                     handle.update_if(move |s, _| {
                                         s.apply_chat_list(list);
@@ -1142,8 +1371,7 @@ fn run_worker_loop(
                                         let shared_ui = Arc::clone(&shared);
                                         let cid_ui = cid.clone();
                                         handle.update_if(move |s, _| {
-                                            if s.route == AppRoute::Chat
-                                                || s.chat.detail.is_some()
+                                            if s.route == AppRoute::Chat || s.chat.detail.is_some()
                                             {
                                                 return false;
                                             }
@@ -1151,9 +1379,8 @@ fn run_worker_loop(
                                                 s.chat.select_chat(&cid_ui);
                                             }
                                             s.chat.set_detail(detail);
-                                            let mut sh = shared_ui
-                                                .lock()
-                                                .unwrap_or_else(|p| p.into_inner());
+                                            let mut sh =
+                                                shared_ui.lock().unwrap_or_else(|p| p.into_inner());
                                             if sh.active_chat_id.is_none() {
                                                 sh.active_chat_id = Some(cid_ui);
                                             }
@@ -1356,10 +1583,7 @@ fn is_terminal_job_state(state: &str) -> bool {
 }
 
 fn current_session_gen(shared: &Arc<Mutex<WorkerShared>>) -> u64 {
-    shared
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .session_gen
+    shared.lock().unwrap_or_else(|p| p.into_inner()).session_gen
 }
 
 fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
@@ -1761,9 +1985,11 @@ fn fetch_edition(
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                 s.briefing_polls.remove(&kind);
             }
+            clear_briefing_media_failures(shared, kind, false);
             let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_edition(ed);
+                evict_errored_briefing_media(s, &shared_ui, kind, false, false);
                 queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                 true
             });
@@ -1875,8 +2101,28 @@ fn poll_active_briefings(
             } => {
                 let after = held.as_ref().map_or(-1, |h| h.resolved as i32);
                 match block_on_immediate(client.preview(&job_id, after)) {
-                    Ok(update) => {
-                        let finished = is_terminal_job_state(&update.job.state);
+                    Ok(mut update) => {
+                        let initial_finished = is_terminal_job_state(&update.job.state);
+                        let prev_image_rev = held.as_ref().and_then(|h| h.image_revision.clone());
+                        let needs_image_refresh = after >= 0
+                            && update.sections.is_none()
+                            && !initial_finished
+                            && held.as_ref().is_some_and(|existing| {
+                                existing.image_revision != update.image_revision
+                            });
+                        let effective_update = if needs_image_refresh {
+                            match block_on_immediate(client.preview(&job_id, -1)) {
+                                Ok(full) => full,
+                                Err(_) => {
+                                    // Preserve prior image_revision so the next poll retries `after = -1`.
+                                    update.image_revision = prev_image_rev;
+                                    update
+                                }
+                            }
+                        } else {
+                            update
+                        };
+                        let finished = is_terminal_job_state(&effective_update.job.state);
                         let merged = {
                             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                             // Stale guard: ensure the active poll still matches (job_id, kind, date).
@@ -1891,15 +2137,18 @@ fn poll_active_briefings(
                             else {
                                 continue;
                             };
-                            if *cur_id != job_id || *cur_kind != update.kind || *cur_date != date {
+                            if *cur_id != job_id
+                                || *cur_kind != effective_update.kind
+                                || *cur_date != date
+                            {
                                 continue;
                             }
                             *consecutive_errors = 0;
                             *next_poll_at = None;
                             if let Some(existing) = cur_held.as_deref_mut() {
-                                existing.apply_preview_update(update);
+                                existing.apply_preview_update(effective_update);
                             } else {
-                                *cur_held = Some(Box::new(update));
+                                *cur_held = Some(Box::new(effective_update));
                             }
                             let snapshot_merged = cur_held.as_deref().cloned();
                             if finished {
@@ -2064,9 +2313,11 @@ fn fetch_offline(
 ) {
     match block_on_immediate(client.offline_snapshot(kind)) {
         Ok(resp) => {
+            clear_briefing_media_failures(shared, kind, true);
             let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_offline(resp);
+                evict_errored_briefing_media(s, &shared_ui, kind, true, false);
                 queue_briefing_media_after_apply(s, &shared_ui, kind, true);
                 true
             });
@@ -2318,7 +2569,10 @@ fn fetch_activity(
             if current_session_gen(shared) != worker_gen {
                 return;
             }
-            if matches!(err, ApiError::Unauthorized | ApiError::PasswordChangeRequired) {
+            if matches!(
+                err,
+                ApiError::Unauthorized | ApiError::PasswordChangeRequired
+            ) {
                 report_global_error(handle, shared, err);
                 return;
             }
@@ -2433,7 +2687,11 @@ fn dispatch_command(
                 let now = now_epoch_secs();
                 let (already_loaded, active_chat_id, away_since) = {
                     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    (s.loaded_chats, s.active_chat_id.clone(), s.chat_away_since_secs.take())
+                    (
+                        s.loaded_chats,
+                        s.active_chat_id.clone(),
+                        s.chat_away_since_secs.take(),
+                    )
                 };
                 if !already_loaded {
                     fetch_chat_list(client, handle, shared, worker_tx, None);
@@ -3416,7 +3674,9 @@ fn dispatch_chat_action(
                 page: None,
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
+                Ok(_) => {
+                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false)
+                }
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -3434,7 +3694,9 @@ fn dispatch_chat_action(
         } => {
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
+                Ok(_) => {
+                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false)
+                }
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -3876,7 +4138,10 @@ mod tests {
             true,
             &tx,
         ));
-        match rx.try_recv().expect("accepted refresh must emit MarkChatSeen") {
+        match rx
+            .try_recv()
+            .expect("accepted refresh must emit MarkChatSeen")
+        {
             WorkerMsg::MarkChatSeen {
                 chat_id,
                 session_gen,
@@ -4116,6 +4381,7 @@ mod tests {
                 kind: EditionKind::Gm,
                 offline: false,
                 url: "/media/thumb-v1/stale.webp".to_string(),
+                fallback_url: None,
             })
             .unwrap();
         // Current session task fetches and caches bytes.
@@ -4125,6 +4391,7 @@ mod tests {
                 kind: EditionKind::Gm,
                 offline: false,
                 url: "/media/thumb-v1/abc.webp".to_string(),
+                fallback_url: None,
             })
             .unwrap();
         media_tx.send(MediaTask::Shutdown).unwrap();
@@ -4134,5 +4401,462 @@ mod tests {
         let sh = shared.lock().unwrap();
         assert!(sh.media_bytes.contains_key("/media/thumb-v1/abc.webp"));
         assert!(!sh.media_bytes.contains_key("/media/thumb-v1/stale.webp"));
+    }
+
+    #[test]
+    fn media_loop_falls_back_to_full_src_when_small_src_fails_or_returns_invalid_bytes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let body = png_bytes.to_vec();
+        let server = std::thread::spawn(move || {
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if req.contains("GET /media/thumb-v1/err500.webp ") {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                } else if req.contains("GET /media/thumb-v1/badbytes.webp ") {
+                    let html = b"<html>error</html>";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        html.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(html).unwrap();
+                } else if req.contains("GET /media/thumb-v1/truncated.webp ") {
+                    // Valid RIFF/WEBP signature prefix but truncated/corrupt WebP payload.
+                    let corrupt_webp = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00badbytes";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        corrupt_webp.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(corrupt_webp).unwrap();
+                } else if req.contains("GET /media/full1.webp ")
+                    || req.contains("GET /media/full2.webp ")
+                    || req.contains("GET /media/full3.webp ")
+                {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(&body).unwrap();
+                } else {
+                    panic!("unexpected media request: {req}");
+                }
+            }
+        });
+
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &format!("http://127.0.0.1:{port}"),
+            "UA".to_string(),
+            None,
+            Some("goodmorning_session=test".to_string()),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let shared = Arc::new(Mutex::new(WorkerShared {
+            session_gen: 1,
+            ..WorkerShared::default()
+        }));
+        let (media_tx, media_rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let app = rune::App::new(crate::build_android_spec());
+        let app_handle = app.handle();
+        let shared_bg = shared.clone();
+        let shutdown_bg = shutdown.clone();
+        let t = std::thread::spawn(move || {
+            run_media_loop(media_rx, transport, app_handle, shared_bg, shutdown_bg);
+        });
+
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 1,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/err500.webp".to_string(),
+                fallback_url: Some("/media/full1.webp".to_string()),
+            })
+            .unwrap();
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 1,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/badbytes.webp".to_string(),
+                fallback_url: Some("/media/full2.webp".to_string()),
+            })
+            .unwrap();
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 1,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/truncated.webp".to_string(),
+                fallback_url: Some("/media/full3.webp".to_string()),
+            })
+            .unwrap();
+        media_tx.send(MediaTask::Shutdown).unwrap();
+        t.join().unwrap();
+        server.join().unwrap();
+
+        {
+            let sh = shared.lock().unwrap();
+            assert!(sh.media_bytes.contains_key("/media/full1.webp"));
+            assert!(sh.media_bytes.contains_key("/media/full2.webp"));
+            assert!(sh.media_bytes.contains_key("/media/full3.webp"));
+            assert!(!sh.media_bytes.contains_key("/media/thumb-v1/err500.webp"));
+            assert!(!sh.media_bytes.contains_key("/media/thumb-v1/badbytes.webp"));
+            assert!(
+                !sh.media_bytes
+                    .contains_key("/media/thumb-v1/truncated.webp")
+            );
+            assert!(sh.media_failed.contains(&(
+                1,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/err500.webp".to_string()
+            )));
+            assert!(sh.media_failed.contains(&(
+                1,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/badbytes.webp".to_string()
+            )));
+            assert!(sh.media_failed.contains(&(
+                1,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/truncated.webp".to_string()
+            )));
+        }
+
+        // Clearing failures for Gm online clears Gm online entries without touching Gn.
+        shared.lock().unwrap().media_failed.insert((
+            1,
+            EditionKind::Gn,
+            false,
+            "/media/thumb-v1/keep.webp".to_string(),
+        ));
+        clear_briefing_media_failures(&shared, EditionKind::Gm, false);
+        let sh = shared.lock().unwrap();
+        assert!(
+            !sh.media_failed
+                .iter()
+                .any(|(_, k, off, _)| *k == EditionKind::Gm && !*off)
+        );
+        assert!(sh.media_failed.contains(&(
+            1,
+            EditionKind::Gn,
+            false,
+            "/media/thumb-v1/keep.webp".to_string()
+        )));
+    }
+
+    #[test]
+    fn poll_active_briefings_refreshes_full_preview_when_image_revision_changes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let job_id = "0123456789abcdef0123456789abcdef";
+        let server = std::thread::spawn(move || {
+            let mut seen_paths = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                seen_paths.push(path.clone());
+                let body = if path.contains("after=1") {
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "date": "2026-10-13",
+                        "kind": "gm",
+                        "revision": "rev-2",
+                        "image_revision": "100:200",
+                        "resolved": 1,
+                        "planned": 2,
+                        "lang": "en",
+                        "greeting": "Good morning",
+                        "changes": [],
+                        "job": { "id": job_id, "state": "running" }
+                    })
+                } else if path.contains("after=-1") {
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "date": "2026-10-13",
+                        "kind": "gm",
+                        "revision": "rev-2",
+                        "image_revision": "100:200",
+                        "resolved": 1,
+                        "planned": 2,
+                        "lang": "en",
+                        "greeting": "Good morning",
+                        "changes": [],
+                        "sections": [
+                            {
+                                "index": 0,
+                                "number": 1,
+                                "id": "sec-news",
+                                "type": "news",
+                                "title": "News",
+                                "title_base": "News",
+                                "layout_hint": "column",
+                                "blocks": [
+                                    {
+                                        "type": "news",
+                                        "category": "AI",
+                                        "stories": [
+                                            {
+                                                "headline": "Fresh thumb",
+                                                "summary": "Summary",
+                                                "image": {
+                                                    "src": "/media/fresh.webp",
+                                                    "small_src": "/media/thumb-v1/fresh.webp"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ],
+                        "job": { "id": job_id, "state": "running" }
+                    })
+                } else {
+                    panic!("unexpected preview path: {path}");
+                };
+                let body_str = body.to_string();
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_str.len()
+                );
+                stream.write_all(hdr.as_bytes()).unwrap();
+                stream.write_all(body_str.as_bytes()).unwrap();
+            }
+            seen_paths
+        });
+
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &format!("http://127.0.0.1:{port}"),
+            "UA".to_string(),
+            None,
+            Some("goodmorning_session=test".to_string()),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let client = GoodMorningClient::new(transport);
+        let initial_preview: PreviewResponse = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "date": "2026-10-13",
+            "kind": "gm",
+            "revision": "rev-1",
+            "image_revision": null,
+            "resolved": 1,
+            "planned": 2,
+            "lang": "en",
+            "greeting": "Good morning",
+            "sections": [
+                {
+                    "index": 0,
+                    "number": 1,
+                    "id": "sec-news",
+                    "type": "news",
+                    "title": "News",
+                    "title_base": "News",
+                    "layout_hint": "column",
+                    "blocks": [
+                        {
+                            "type": "news",
+                            "category": "AI",
+                            "stories": [
+                                {
+                                    "headline": "Fresh thumb",
+                                    "summary": "Summary",
+                                    "image": null
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "job": { "id": job_id, "state": "running" }
+        }))
+        .expect("initial preview");
+
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        shared.lock().unwrap().briefing_polls.insert(
+            EditionKind::Gm,
+            ActiveBriefingPoll::Preview {
+                job_id: job_id.to_string(),
+                kind: EditionKind::Gm,
+                date: "2026-10-13".to_string(),
+                held: Some(Box::new(initial_preview)),
+                consecutive_errors: 0,
+                next_poll_at: None,
+            },
+        );
+        let app = rune::App::new(crate::build_android_spec());
+        let handle = app.handle();
+
+        poll_active_briefings(&client, &handle, &shared);
+
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen[0].contains("after=1"),
+            "first poll should be incremental: {seen:?}"
+        );
+        assert!(
+            seen[1].contains("after=-1"),
+            "second poll should be full refresh: {seen:?}"
+        );
+
+        let sh = shared.lock().unwrap();
+        let Some(ActiveBriefingPoll::Preview {
+            held: Some(held), ..
+        }) = sh.briefing_polls.get(&EditionKind::Gm)
+        else {
+            panic!("expected active preview poll");
+        };
+        assert_eq!(held.image_revision.as_deref(), Some("100:200"));
+        let targets = collect_briefing_media_targets(held.resolved_sections());
+        assert_eq!(
+            targets,
+            vec![BriefingMediaTarget {
+                primary: "/media/thumb-v1/fresh.webp".to_string(),
+                fallback: Some("/media/fresh.webp".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn queue_briefing_media_evicts_errored_handle_and_enqueues_fallback() {
+        let mut state = GoodMorningAppState::new(
+            AppRoute::Morning,
+            gm_core::appearance::Appearance::default(),
+            gm_core::appearance::Locale::En,
+        );
+        let reg = gm_ui::assets::AssetRegistry::load(Arc::new(|| {}), "");
+        let corrupt: Arc<[u8]> =
+            Arc::from(b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00badbytes".to_vec());
+        let bad_img = reg.cache.load_scaled(Arc::clone(&corrupt), 180.0, 2.0);
+        let _ = bad_img.wait();
+        assert!(bad_img.error().is_some());
+        state.assets = Some(reg);
+
+        let edition: gm_core::briefing::EditionResponse =
+            serde_json::from_value(serde_json::json!({
+                "schema_version": 1,
+                "date": "2026-10-13",
+                "today": "2026-10-13",
+                "kind": "gm",
+                "state": "ready",
+                "missing": false,
+                "initialized": true,
+                "can_generate": true,
+                "can_regenerate": true,
+                "lang": "en",
+                "greeting": "Good morning",
+                "sections": [
+                    {
+                        "index": 0,
+                        "number": 1,
+                        "id": "sec-news",
+                        "type": "news",
+                        "title": "News",
+                        "title_base": "News",
+                        "layout_hint": "column",
+                        "blocks": [
+                            {
+                                "type": "news",
+                                "category": "AI",
+                                "stories": [
+                                    {
+                                        "headline": "Corrupt thumb",
+                                        "summary": "Summary",
+                                        "image": {
+                                            "src": "/media/full-ok.webp",
+                                            "small_src": "/media/thumb-v1/corrupt.webp"
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }))
+            .expect("edition");
+        state.apply_edition(edition);
+        state
+            .morning
+            .loaded_media
+            .insert("/media/thumb-v1/corrupt.webp".to_string(), bad_img);
+
+        let (media_tx, media_rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(WorkerShared {
+            session_gen: 2,
+            media_tx: Some(media_tx),
+            ..WorkerShared::default()
+        }));
+        shared
+            .lock()
+            .unwrap()
+            .media_bytes
+            .insert("/media/thumb-v1/corrupt.webp".to_string(), corrupt);
+
+        queue_briefing_media_after_apply(&mut state, &shared, EditionKind::Gm, false);
+
+        assert!(
+            !state
+                .morning
+                .loaded_media
+                .contains_key("/media/thumb-v1/corrupt.webp")
+        );
+        {
+            let sh = shared.lock().unwrap();
+            assert!(!sh.media_bytes.contains_key("/media/thumb-v1/corrupt.webp"));
+            assert!(sh.media_failed.contains(&(
+                2,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/corrupt.webp".to_string()
+            )));
+        }
+        match media_rx
+            .try_recv()
+            .expect("fallback fetch must be enqueued")
+        {
+            MediaTask::Fetch {
+                url, fallback_url, ..
+            } => {
+                assert_eq!(url, "/media/full-ok.webp");
+                assert_eq!(fallback_url, None);
+            }
+            MediaTask::Shutdown => panic!("unexpected shutdown"),
+        }
     }
 }

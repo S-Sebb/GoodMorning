@@ -24,6 +24,13 @@ from goodmorning.runtime_files import atomic_text, runtime_lock
 # Some publishers (NPR, CBC) stall every non-browser request for pages and images
 # alike; the owner chose a browser User-Agent. Still no cookies and public HTTPS only.
 PREVIEW_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+IMAGE_ACCEPT = "image/avif,image/webp,image/*,*/*;q=0.8"
+ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+_JSONLD_SCRIPT_LIMIT = 131_072
+_JSONLD_TOTAL_LIMIT = 262_144
+_TRANSIENT_BACKOFF_SECS = 60
+_DETERMINISTIC_BACKOFF_SECS = 3600
 
 
 def object_name(entry):
@@ -139,28 +146,137 @@ def shared_catalog(directory):
     return connection
 
 
+def _extract_jsonld_image_value(value, depth=0):
+    if depth > 8:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if isinstance(value, dict):
+        for key in ("url", "contentUrl"):
+            candidate = _extract_jsonld_image_value(value.get(key), depth + 1)
+            if candidate:
+                return candidate
+        return None
+    if isinstance(value, list):
+        for item in value:
+            candidate = _extract_jsonld_image_value(item, depth + 1)
+            if candidate:
+                return candidate
+    return None
+
+
+def _extract_jsonld_image(node, depth=0):
+    if depth > 8:
+        return None
+    if isinstance(node, list):
+        for item in node:
+            candidate = _extract_jsonld_image(item, depth + 1)
+            if candidate:
+                return candidate
+        return None
+    if isinstance(node, dict):
+        if "image" in node:
+            candidate = _extract_jsonld_image_value(node["image"], depth + 1)
+            if candidate:
+                return candidate
+        if "@graph" in node:
+            candidate = _extract_jsonld_image(node["@graph"], depth + 1)
+            if candidate:
+                return candidate
+    return None
+
+
 class PreviewMetadata(HTMLParser):
     def __init__(self):
         super().__init__()
         self.found = {}
+        self._in_jsonld = False
+        self._jsonld_buf = []
+        self._jsonld_len = 0
+        self._jsonld_total = 0
+        self._jsonld_oversized = False
 
     @property
     def image(self):
-        return self.found.get("og:image") or self.found.get("twitter:image")
+        for key in (
+            "og:image:secure_url",
+            "og:image",
+            "twitter:image",
+            "link:image_src",
+            "jsonld:image",
+        ):
+            if value := self.found.get(key):
+                return value
+        return None
 
     @property
     def alt(self):
         return self.found.get("og:image:alt", "Publisher article preview")[:300]
 
     def handle_starttag(self, tag, attrs):
-        if tag != "meta":
-            return
         values = {name: value or "" for name, value in attrs}
-        key = (values.get("property") or values.get("name") or "").lower()
-        content = values.get("content", "").strip()
-        # The first image is the publisher's main choice; later ones are alternates.
-        if content and key in ("og:image", "twitter:image", "og:image:alt"):
-            self.found.setdefault(key, content)
+        if tag == "meta":
+            key = (values.get("property") or values.get("name") or "").lower()
+            content = values.get("content", "").strip()
+            # The first image is the publisher's main choice; later ones are alternates.
+            if content and key in (
+                "og:image",
+                "og:image:secure_url",
+                "twitter:image",
+                "og:image:alt",
+            ):
+                self.found.setdefault(key, content)
+            return
+        if tag == "link":
+            rels = values.get("rel", "").lower().split()
+            href = values.get("href", "").strip()
+            if href and "image_src" in rels:
+                self.found.setdefault("link:image_src", href)
+            return
+        if tag == "script":
+            script_type = values.get("type", "").split(";", 1)[0].strip().lower()
+            if (
+                script_type == "application/ld+json"
+                and "jsonld:image" not in self.found
+                and self._jsonld_total < _JSONLD_TOTAL_LIMIT
+            ):
+                self._in_jsonld = True
+                self._jsonld_buf = []
+                self._jsonld_len = 0
+                self._jsonld_oversized = False
+
+    def handle_data(self, data):
+        if not self._in_jsonld or self._jsonld_oversized:
+            return
+        self._jsonld_len += len(data)
+        self._jsonld_total += len(data)
+        if (
+            self._jsonld_len > _JSONLD_SCRIPT_LIMIT
+            or self._jsonld_total > _JSONLD_TOTAL_LIMIT
+        ):
+            self._jsonld_oversized = True
+            self._jsonld_buf.clear()
+            return
+        self._jsonld_buf.append(data)
+
+    def handle_endtag(self, tag):
+        if tag != "script" or not self._in_jsonld:
+            return
+        self._in_jsonld = False
+        if self._jsonld_oversized or "jsonld:image" in self.found:
+            self._jsonld_buf.clear()
+            return
+        raw = "".join(self._jsonld_buf).strip()
+        self._jsonld_buf.clear()
+        if not raw:
+            return
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            return
+        if image := _extract_jsonld_image(parsed):
+            self.found.setdefault("jsonld:image", image)
 
 
 def page_text(page, content_type):
@@ -250,6 +366,12 @@ class PublisherStatus(ValueError):
         self.status = status
 
 
+class _HostRefused(ValueError):
+    def __init__(self, backoff):
+        super().__init__("Publisher refused an earlier preview request in this run")
+        self.backoff = backoff
+
+
 def refused(error):
     """A publisher that stalls or rate-limits one request will treat the next one the same."""
     return (
@@ -257,7 +379,20 @@ def refused(error):
     ) or (isinstance(error, PublisherStatus) and error.status in (403, 429))
 
 
-def fetch_public(url, limit, deadline):
+def _failure_backoff_seconds(error):
+    """Return backoff duration in seconds, or None when BudgetExhausted should not persist."""
+    if isinstance(error, BudgetExhausted):
+        return None
+    if isinstance(error, _HostRefused):
+        return error.backoff
+    if isinstance(error, (TimeoutError, OSError, http.client.HTTPException)):
+        return _TRANSIENT_BACKOFF_SECS
+    if isinstance(error, PublisherStatus) and error.status >= 500:
+        return _TRANSIENT_BACKOFF_SECS
+    return _DETERMINISTIC_BACKOFF_SECS
+
+
+def fetch_public(url, limit, deadline, accept=HTML_ACCEPT):
     for _ in range(4):
         if deadline <= time.monotonic():
             raise BudgetExhausted("Article preview budget exhausted")
@@ -271,14 +406,14 @@ def fetch_public(url, limit, deadline):
             path = parts.path or "/"
             if parts.query:
                 path += "?" + parts.query
-            connection.request(
-                "GET",
-                path,
-                headers={
-                    "User-Agent": PREVIEW_USER_AGENT,
-                    "Accept-Encoding": "identity",
-                },
-            )
+            headers = {
+                "User-Agent": PREVIEW_USER_AGENT,
+                "Accept-Encoding": "identity",
+                "Accept-Language": ACCEPT_LANGUAGE,
+            }
+            if accept:
+                headers["Accept"] = accept
+            connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader("Location")
@@ -313,7 +448,8 @@ def fetch_public(url, limit, deadline):
 
 
 def cache_previews(urls, directory, shared_directory=None, hints=None, direct=False):
-    """Serialize date manifests; successes persist, failures retry after one hour.
+    """Serialize date manifests; successes persist, transient failures retry after 60s,
+    deterministic misses after one hour, and budget exhaustion is not persisted.
     hints maps article URLs to image URLs their news feed supplied; direct URLs are images themselves."""
     if directory.is_symlink() or directory.resolve() != directory:
         raise ValueError("Refusing symlinked preview cache")
@@ -378,22 +514,44 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
                 return url, entry
         deadline = min(time.monotonic() + 18, budget)
         host = urlsplit(url).hostname
+        hint_error = None
         try:
+            if deadline <= time.monotonic():
+                raise BudgetExhausted("Article preview budget exhausted")
+            if direct:
+                with lock:
+                    if host in refusing:
+                        raise _HostRefused(refusing[host])
+                return url, preview(url, url, "Cover art", deadline)
+            hint_url = (hints or {}).get(url)
+            if hint_url:
+                try:
+                    return url, {
+                        **preview(url, hint_url, "Publisher article preview", deadline),
+                        "image_source": "feed",
+                    }
+                except BudgetExhausted:
+                    raise
+                except Exception as err:
+                    # Hint CDN failure must not mark the article host as refusing; fall back to HTML,
+                    # but keep its classification so a transient hint timeout is not masked by a 403.
+                    hint_error = err
             if deadline <= time.monotonic():
                 raise BudgetExhausted("Article preview budget exhausted")
             with lock:
                 if host in refusing:
-                    raise ValueError(
-                        "Publisher refused an earlier preview request in this run"
-                    )
-            if direct:
-                return url, preview(url, url, "Cover art", deadline)
+                    raise _HostRefused(refusing[host])
             try:
                 page, content_type, final_url = fetch_public(url, 3_000_000, deadline)
             except Exception as error:
                 if refused(error):
+                    backoff = (
+                        _TRANSIENT_BACKOFF_SECS
+                        if isinstance(error, TimeoutError)
+                        else _DETERMINISTIC_BACKOFF_SECS
+                    )
                     with lock:
-                        refusing.add(host)
+                        refusing[host] = backoff
                 raise
             if "text/html" not in content_type.lower():
                 raise ValueError("Article response is not HTML")
@@ -405,25 +563,23 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
                 url, urljoin(final_url, metadata.image), metadata.alt, deadline
             )
         except Exception as error:
-            # The feed's own image covers pages that hide metadata or refuse automated requests.
-            if (hints or {}).get(url) and not isinstance(error, BudgetExhausted):
-                try:
-                    return url, {
-                        **preview(
-                            url, hints[url], "Publisher article preview", deadline
-                        ),
-                        "image_source": "feed",
-                    }
-                except Exception as fallback:
-                    error = fallback
+            backoff = _failure_backoff_seconds(error)
+            if hint_error is not None:
+                hint_backoff = _failure_backoff_seconds(hint_error)
+                if hint_backoff is None:
+                    backoff = None
+                elif backoff is not None:
+                    backoff = min(backoff, hint_backoff)
             return url, {
                 "status": "unavailable",
                 "reason": str(error)[:180],
-                "retry_after": time.time() + 3600,
+                "retry_after": 0 if backoff is None else time.time() + backoff,
             }
 
     def preview(url, image_url, alt, deadline):
-        payload, image_type, image_url = fetch_public(image_url, 6_000_000, deadline)
+        payload, image_type, image_url = fetch_public(
+            image_url, 6_000_000, deadline, IMAGE_ACCEPT
+        )
         if not image_type.strip().lower().startswith("image/"):
             raise ValueError("Preview response is not an image")
         with Image.open(io.BytesIO(payload)) as image:
@@ -450,7 +606,7 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
             "alt": alt,
         }
 
-    lock, refusing = threading.Lock(), set()
+    lock, refusing = threading.Lock(), {}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         entries = dict(pool.map(collect, urls))

@@ -531,16 +531,18 @@ fn render_news_story<S: 'static>(
     let l_a11y = lens;
     let key_a11y = key_owned.clone();
 
-    let loaded_img = story
-        .image
-        .as_ref()
-        .and_then(|img| {
-            img.small_src
-                .as_deref()
-                .and_then(|s| state.loaded_media.get(s))
-                .or_else(|| state.loaded_media.get(&img.src))
-        })
-        .filter(|img| img.error().is_none() && img.is_ready());
+    let loaded_img = story.image.as_ref().and_then(|img| {
+        img.small_src
+            .as_deref()
+            .and_then(|s| state.loaded_media.get(s))
+            .filter(|i| i.error().is_none() && i.is_ready())
+            .or_else(|| {
+                state
+                    .loaded_media
+                    .get(&img.src)
+                    .filter(|i| i.error().is_none() && i.is_ready())
+            })
+    });
 
     let has_image = loaded_img.is_some();
 

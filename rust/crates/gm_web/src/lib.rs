@@ -87,6 +87,90 @@ pub fn jobs_visually_equal(
         && a_permissions == b_permissions
 }
 
+/// Returns `true` when an incremental live-preview poll (`after >= 0` with `sections: None`)
+/// observed an `image_revision` change while the job is still running, meaning previously
+/// published sections need an immediate full (`after = -1`) preview refresh to pick up newly
+/// cached thumbnails.
+pub fn should_refresh_preview_for_images(
+    after: i32,
+    sections_present: bool,
+    existing_image_revision: Option<&str>,
+    incoming_image_revision: Option<&str>,
+    still_active: bool,
+    finished_ready: bool,
+) -> bool {
+    after >= 0
+        && !sections_present
+        && existing_image_revision != incoming_image_revision
+        && still_active
+        && !finished_ready
+}
+
+/// Applies an incremental live-preview update (`after >= 0`, `sections: None`) to `existing`
+/// and returns `true` when an immediate full (`after = -1`) refresh is needed for newly cached
+/// images. When a refresh is needed, `existing.image_revision` is preserved at its previous
+/// value until the `after = -1` response succeeds, so transient errors on that fetch still retry.
+pub fn apply_incremental_preview_update(
+    existing: &mut gm_core::briefing::PreviewResponse,
+    preview: gm_core::briefing::PreviewResponse,
+    after: i32,
+    still_active: bool,
+    finished_ready: bool,
+) -> bool {
+    let prev_image_rev = existing.image_revision.clone();
+    let needs_image_refresh = should_refresh_preview_for_images(
+        after,
+        preview.sections.is_some(),
+        prev_image_rev.as_deref(),
+        preview.image_revision.as_deref(),
+        still_active,
+        finished_ready,
+    );
+    existing.apply_preview_update(preview);
+    if needs_image_refresh {
+        existing.image_revision = prev_image_rev;
+    }
+    needs_image_refresh
+}
+
+/// Load state of one briefing media URL in `BriefingViewState::loaded_media`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaLoadState {
+    Missing,
+    PendingOrReady,
+    Errored,
+}
+
+fn is_local_media_url(url: &str) -> bool {
+    url.starts_with('/') && !url.starts_with("//")
+}
+
+/// Chooses the next single-size briefing media URL to fetch for a `CachedImage`:
+/// prefers `small_src` first, skips refetching `small_src` if full `src` is already pending or
+/// ready, and falls back to `src` only if `small_src` already failed (`MediaLoadState::Errored`)
+/// and `src` is distinct and not yet requested.
+pub fn next_briefing_media_url<'a>(
+    small_src: Option<&'a str>,
+    src: &'a str,
+    state_of: impl Fn(&str) -> MediaLoadState,
+) -> Option<&'a str> {
+    let valid_small = small_src.filter(|s| is_local_media_url(s));
+    let valid_src = is_local_media_url(src).then_some(src);
+    if valid_src.is_some_and(|s| state_of(s) == MediaLoadState::PendingOrReady) {
+        return None;
+    }
+    match valid_small {
+        Some(small) => match state_of(small) {
+            MediaLoadState::Missing => Some(small),
+            MediaLoadState::PendingOrReady => None,
+            MediaLoadState::Errored => {
+                valid_src.filter(|s| *s != small && state_of(s) == MediaLoadState::Missing)
+            }
+        },
+        None => valid_src.filter(|s| state_of(s) == MediaLoadState::Missing),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
@@ -94,8 +178,213 @@ mod host;
 
 #[cfg(test)]
 mod tests {
-    use super::jobs_visually_equal;
-    use gm_core::briefing::BriefingJob;
+    use super::{
+        MediaLoadState, apply_incremental_preview_update, jobs_visually_equal,
+        next_briefing_media_url, should_refresh_preview_for_images,
+    };
+    use gm_core::briefing::{BriefingJob, PreviewResponse};
+
+    #[test]
+    fn apply_incremental_preview_update_preserves_image_revision_until_full_refresh_succeeds() {
+        let running_job = BriefingJob {
+            id: Some("0123456789abcdef0123456789abcdef".to_string()),
+            state: "running".to_string(),
+            ..BriefingJob::default()
+        };
+        let mut existing = PreviewResponse {
+            schema_version: 1,
+            v: None,
+            date: "2026-10-13".to_string(),
+            kind: gm_core::appearance::EditionKind::Gm,
+            revision: Some("rev-1".to_string()),
+            image_revision: None,
+            resolved: 2,
+            planned: 4,
+            lang: "en".to_string(),
+            greeting: "Good morning".to_string(),
+            opening: String::new(),
+            closing: String::new(),
+            plan: vec![],
+            changes: vec![],
+            sections: Some(vec![]),
+            job: running_job.clone(),
+            checkin: None,
+        };
+        let delta = PreviewResponse {
+            schema_version: 1,
+            v: None,
+            date: "2026-10-13".to_string(),
+            kind: gm_core::appearance::EditionKind::Gm,
+            revision: Some("rev-2".to_string()),
+            image_revision: Some("100:200".to_string()),
+            resolved: 2,
+            planned: 4,
+            lang: "en".to_string(),
+            greeting: "Good morning".to_string(),
+            opening: String::new(),
+            closing: String::new(),
+            plan: vec![],
+            changes: vec![],
+            sections: None,
+            job: running_job,
+            checkin: None,
+        };
+
+        // First incremental update detects new image_revision and preserves prior revision.
+        assert!(apply_incremental_preview_update(
+            &mut existing,
+            delta.clone(),
+            2,
+            true,
+            false
+        ));
+        assert_eq!(existing.image_revision, None);
+
+        // If the `after = -1` fetch failed transiently, a subsequent incremental poll still
+        // observes the mismatch and retries `after = -1`.
+        assert!(apply_incremental_preview_update(
+            &mut existing,
+            delta.clone(),
+            2,
+            true,
+            false
+        ));
+        assert_eq!(existing.image_revision, None);
+
+        // Once the full `after = -1` response arrives (`sections: Some(...)`), image_revision
+        // advances and further incremental polls no longer request full refreshes.
+        let mut full = delta.clone();
+        full.sections = Some(vec![]);
+        existing.apply_preview_update(full);
+        assert_eq!(existing.image_revision.as_deref(), Some("100:200"));
+        assert!(!apply_incremental_preview_update(
+            &mut existing,
+            delta,
+            2,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn should_refresh_preview_for_images_triggers_only_on_incremental_revision_change() {
+        assert!(should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        assert!(should_refresh_preview_for_images(
+            0,
+            false,
+            Some("123:456"),
+            Some("124:512"),
+            true,
+            false
+        ));
+        // Unchanged image_revision does not trigger a loop.
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            Some("123:456"),
+            Some("123:456"),
+            true,
+            false
+        ));
+        // Full refresh (`after < 0`) or response that already includes sections must not re-trigger.
+        assert!(!should_refresh_preview_for_images(
+            -1,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        assert!(!should_refresh_preview_for_images(
+            2,
+            true,
+            None,
+            Some("123:456"),
+            true,
+            false
+        ));
+        // Finished or inactive jobs do not trigger extra preview fetches.
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            true,
+            true
+        ));
+        assert!(!should_refresh_preview_for_images(
+            2,
+            false,
+            None,
+            Some("123:456"),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn next_briefing_media_url_prefers_small_src_and_falls_back_on_error() {
+        let small = "/media/thumb-v1/a.webp";
+        let full = "/media/a.webp";
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |_| MediaLoadState::Missing),
+            Some(small)
+        );
+        // Never double-fetches full src while small_src is pending or ready.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |u| {
+                if u == small {
+                    MediaLoadState::PendingOrReady
+                } else {
+                    MediaLoadState::Missing
+                }
+            }),
+            None
+        );
+        // Falls back to full src once small_src errors.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |u| {
+                if u == small {
+                    MediaLoadState::Errored
+                } else {
+                    MediaLoadState::Missing
+                }
+            }),
+            Some(full)
+        );
+        // Stops once fallback is already requested or errored.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |_| MediaLoadState::Errored),
+            None
+        );
+        // Does not re-fetch small_src on reload when full src is already healthy/in-flight.
+        assert_eq!(
+            next_briefing_media_url(Some(small), full, |u| {
+                if u == full {
+                    MediaLoadState::PendingOrReady
+                } else {
+                    MediaLoadState::Missing
+                }
+            }),
+            None
+        );
+        // Rejects remote or protocol-relative URLs.
+        assert_eq!(
+            next_briefing_media_url(
+                Some("https://evil.example/a.webp"),
+                "//evil.example/a.webp",
+                |_| MediaLoadState::Missing
+            ),
+            None
+        );
+    }
 
     #[test]
     fn jobs_visually_equal_ignores_elapsed_but_detects_scene_section_and_recovery() {

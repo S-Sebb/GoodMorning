@@ -2362,7 +2362,14 @@ def render_block(value, images, briefing_date=None):
         symbol = country_flag(value[3]) if len(value) == 4 else category_icon(category)
         cards = []
         for headline, summary, refs in value[2]:
-            picture = news_visual(refs[0][1], escaped(refs[0][0]), images)
+            picture = next(
+                (
+                    pic
+                    for label, url in refs
+                    if (pic := news_visual(url, escaped(label), images))
+                ),
+                "",
+            )
             cards.append(
                 f'<li class="news-card{"" if picture else " text-only"}">{picture}<div class="news-copy"><h4>{escaped(headline)}</h4><div class="news-summary"><p>{escaped(summary)}</p></div><div class="news-source">{citations(refs)}</div></div></li>'
             )

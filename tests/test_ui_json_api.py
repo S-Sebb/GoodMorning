@@ -1539,6 +1539,46 @@ class GatewayUIJsonAPITests(GatewayFixture):
             self.assertEqual(seen["latest"], "0.95.0")
             self.assertFalse(seen["has_unseen"])
 
+    def test_news_block_checks_all_citations_for_cached_image(self):
+        block = [
+            "news",
+            "AI",
+            [
+                [
+                    "Cyberattack arrest",
+                    "Summary line.",
+                    [
+                        ["Reuters", "https://www.reuters.com/world/story"],
+                        ["The Guardian", "https://www.theguardian.com/world/story"],
+                    ],
+                ],
+                [
+                    "No image story",
+                    "Another summary.",
+                    [["Example", "https://example.org/plain"]],
+                ],
+            ],
+        ]
+        images = {
+            "https://www.theguardian.com/world/story": {
+                "src": "media/guardian.webp",
+                "small_src": "/media/thumb-v1/guardian.webp",
+                "width": 640,
+                "height": 360,
+                "small_width": 320,
+                "alt": "Guardian photo",
+            }
+        }
+        serialized = ui_json._news_block(block, images)
+        self.assertEqual(
+            serialized["stories"][0]["image"]["src"], "/media/guardian.webp"
+        )
+        self.assertEqual(
+            serialized["stories"][0]["image"]["small_src"],
+            "/media/thumb-v1/guardian.webp",
+        )
+        self.assertIsNone(serialized["stories"][1]["image"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -541,7 +541,14 @@ def rain_card(at):
 
 
 def story(headline, summary, refs, category, flag, images, extra=""):
-    picture = news_visual(refs[0][1], native.escaped(refs[0][0]), images)
+    picture = next(
+        (
+            pic
+            for label, url in refs
+            if (pic := news_visual(url, native.escaped(label), images))
+        ),
+        "",
+    )
     more = (
         f'<details class="s-sum"><summary>{ui.ui("Summary")}</summary><p>{native.escaped(summary)}</p></details>'
         if summary
