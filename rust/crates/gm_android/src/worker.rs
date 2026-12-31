@@ -2717,12 +2717,161 @@ fn poll_queued_chat(
             ) {
                 clear_chat_poll_if_matches(shared, worker_gen, chat_id);
                 report_global_error(handle, shared, err);
+            } else if err.is_not_found() {
+                if !should_apply_chat_detail(shared, worker_gen, chat_id, true) {
+                    return;
+                }
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if s.session_gen != worker_gen {
+                        return;
+                    }
+                    s.chat_poll = Some(ActiveChatPoll {
+                        chat_id: chat_id.to_string(),
+                        queued: false,
+                        dispatch_404_grace: 0,
+                        consecutive_errors: 0,
+                        next_poll_at: None,
+                    });
+                }
+                let cid = chat_id.to_string();
+                let shared_ui = Arc::clone(shared);
+                handle.update_if(move |s, _| {
+                    if current_session_gen(&shared_ui) != worker_gen {
+                        return false;
+                    }
+                    s.chat.clear_queued_for_dispatch(&cid)
+                });
+                fetch_chat_detail(client, handle, shared, worker_tx, chat_id, None, true);
             } else {
                 eprintln!("gm_android: get_queue for chat {chat_id} failed: {err}");
                 let _ = record_chat_poll_backoff(shared, worker_gen, chat_id, true);
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_chat_detail_ok(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
+    worker_gen: u64,
+    mut detail: gm_core::chat::ChatDetailResponse,
+    limit: Option<u32>,
+    background_refresh: bool,
+) {
+    let mut cid = detail.chat.clone();
+    if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+        return;
+    }
+    let check_queue_for_reply = detail.reservation_required == Some(false);
+    let check_queue_for_followup =
+        !background_refresh && detail.state == gm_core::chat::ChatRunState::Idle;
+    let mut queued_reply: Option<(u32, u32)> = None;
+    let mut queued_chat: Option<(u32, u32)> = None;
+    if check_queue_for_reply || check_queue_for_followup {
+        match block_on_immediate(client.get_queue()) {
+            Ok(q) => {
+                if check_queue_for_reply && let Some(entry) = q.find_chat_reply_entry(&cid) {
+                    queued_reply = Some((entry.position, q.normalized_depth(entry.position)));
+                } else if check_queue_for_followup && let Some(entry) = q.find_chat_entry(&cid) {
+                    queued_chat = Some((entry.position, q.normalized_depth(entry.position)));
+                } else if check_queue_for_followup
+                    && q.active == Some(true)
+                    && let Ok(refreshed) = block_on_immediate(client.get_chat(&cid, limit))
+                {
+                    cid = refreshed.chat.clone();
+                    detail = refreshed;
+                }
+            }
+            Err(q_err) => {
+                if matches!(
+                    q_err,
+                    ApiError::Unauthorized
+                        | ApiError::PasswordChangeRequired
+                        | ApiError::Maintenance { .. }
+                ) {
+                    clear_chat_poll_if_matches(shared, worker_gen, &cid);
+                    report_global_error(handle, shared, q_err);
+                    return;
+                }
+            }
+        }
+    }
+    if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+        return;
+    }
+    if !background_refresh
+        && !try_update_active_chat_with_departure(shared, worker_gen, Some(cid.clone()))
+    {
+        return;
+    }
+    let queued_update = if let Some((pos, depth)) = queued_reply {
+        Some((true, pos, depth))
+    } else if let Some((pos, depth)) = queued_chat {
+        Some((false, pos, depth))
+    } else {
+        None
+    };
+    if queued_update.is_some() {
+        arm_chat_poll(shared, worker_gen, &cid, true);
+    } else {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if s.session_gen == worker_gen
+            && let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == cid)
+        {
+            p.consecutive_errors = 0;
+            p.next_poll_at = None;
+            p.dispatch_404_grace = 0;
+        }
+    }
+    let shared_ui = Arc::clone(shared);
+    let shared_poll = Arc::clone(shared);
+    let mark_seen_tx = worker_tx.clone();
+    let cid_for_poll = cid.clone();
+    handle.update_if(move |s, _| {
+        let applied = apply_chat_detail_if_accepted(
+            s,
+            &shared_ui,
+            worker_gen,
+            detail,
+            background_refresh,
+            &mark_seen_tx,
+        );
+        if !applied {
+            return false;
+        }
+        match queued_update {
+            Some((true, pos, depth)) => {
+                s.chat.on_queued_reply_detected(&cid_for_poll, pos, depth);
+            }
+            Some((false, pos, depth)) => {
+                s.chat.update_queued_position(&cid_for_poll, pos, depth);
+            }
+            None => {
+                let settled_idle =
+                    !s.chat.turn_status.is_busy() && !s.chat.is_queued_for(&cid_for_poll);
+                if settled_idle {
+                    let mut sh = shared_poll.lock().unwrap_or_else(|p| p.into_inner());
+                    if sh.session_gen == worker_gen
+                        && sh
+                            .chat_poll
+                            .as_ref()
+                            .is_some_and(|p| p.chat_id == cid_for_poll && !p.queued)
+                    {
+                        sh.chat_poll = None;
+                    }
+                    drop(sh);
+                    if background_refresh {
+                        let _ = mark_seen_tx.send(WorkerMsg::PollActivity);
+                    }
+                }
+            }
+        }
+        true
+    });
 }
 
 fn fetch_chat_detail(
@@ -2737,87 +2886,16 @@ fn fetch_chat_detail(
     let worker_gen = current_session_gen(shared);
     match block_on_immediate(client.get_chat(chat_id, limit)) {
         Ok(detail) => {
-            let cid = detail.chat.clone();
-            let turn_idle = detail.state == gm_core::chat::ChatRunState::Idle;
-            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
-                return;
-            }
-            let queued_reply: Option<(u32, u32)> = if detail.reservation_required == Some(false) {
-                match block_on_immediate(client.get_queue()) {
-                    Ok(q) => q
-                        .find_chat_reply_entry(&cid)
-                        .map(|entry| (entry.position, q.normalized_depth(entry.position))),
-                    Err(q_err) => {
-                        if matches!(
-                            q_err,
-                            ApiError::Unauthorized
-                                | ApiError::PasswordChangeRequired
-                                | ApiError::Maintenance { .. }
-                        ) {
-                            clear_chat_poll_if_matches(shared, worker_gen, &cid);
-                            report_global_error(handle, shared, q_err);
-                            return;
-                        }
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
-                return;
-            }
-            if !background_refresh
-                && !try_update_active_chat_with_departure(shared, worker_gen, Some(cid.clone()))
-            {
-                return;
-            }
-            if queued_reply.is_some() {
-                arm_chat_poll(shared, worker_gen, &cid, true);
-            } else {
-                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                if s.session_gen == worker_gen
-                    && let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == cid)
-                {
-                    p.consecutive_errors = 0;
-                    p.next_poll_at = None;
-                    p.dispatch_404_grace = 0;
-                }
-            }
-            let shared_ui = Arc::clone(shared);
-            let shared_poll = Arc::clone(shared);
-            let mark_seen_tx = worker_tx.clone();
-            let cid_for_poll = cid.clone();
-            handle.update_if(move |s, _| {
-                let applied = apply_chat_detail_if_accepted(
-                    s,
-                    &shared_ui,
-                    worker_gen,
-                    detail,
-                    background_refresh,
-                    &mark_seen_tx,
-                );
-                if !applied {
-                    return false;
-                }
-                if let Some((pos, depth)) = queued_reply {
-                    s.chat.on_queued_reply_detected(&cid_for_poll, pos, depth);
-                } else if turn_idle && !s.chat.is_queued_for(&cid_for_poll) {
-                    let mut sh = shared_poll.lock().unwrap_or_else(|p| p.into_inner());
-                    if sh.session_gen == worker_gen
-                        && sh
-                            .chat_poll
-                            .as_ref()
-                            .is_some_and(|p| p.chat_id == cid_for_poll && !p.queued)
-                    {
-                        sh.chat_poll = None;
-                    }
-                }
-                true
-            });
-            if background_refresh && turn_idle && queued_reply.is_none() {
-                fetch_activity(client, handle, shared, true);
-            }
+            handle_chat_detail_ok(
+                client,
+                handle,
+                shared,
+                worker_tx,
+                worker_gen,
+                detail,
+                limit,
+                background_refresh,
+            );
         }
         Err(err) if err.is_not_found() => {
             let cid = chat_id.to_string();
@@ -2848,6 +2926,60 @@ fn fetch_chat_detail(
                             s.chat.update_queued_position(&cid, pos, depth)
                         });
                         return;
+                    }
+                    // GET /api/queue calls pump_queue(), which may have just dispatched this chat.
+                    match block_on_immediate(client.get_chat(&cid, limit)) {
+                        Ok(detail) => {
+                            handle_chat_detail_ok(
+                                client,
+                                handle,
+                                shared,
+                                worker_tx,
+                                worker_gen,
+                                detail,
+                                limit,
+                                background_refresh,
+                            );
+                            return;
+                        }
+                        Err(re_err) if !re_err.is_not_found() => {
+                            eprintln!(
+                                "gm_android: get_chat({cid}) re-check after queue lookup failed: {re_err}"
+                            );
+                            if !should_apply_chat_detail(
+                                shared,
+                                worker_gen,
+                                &cid,
+                                background_refresh,
+                            ) {
+                                return;
+                            }
+                            if background_refresh {
+                                if matches!(
+                                    re_err,
+                                    ApiError::Unauthorized
+                                        | ApiError::PasswordChangeRequired
+                                        | ApiError::Maintenance { .. }
+                                ) {
+                                    clear_chat_poll_if_matches(shared, worker_gen, &cid);
+                                } else {
+                                    let _ =
+                                        record_chat_poll_backoff(shared, worker_gen, &cid, false);
+                                }
+                            }
+                            report_global_error(handle, shared, re_err);
+                            return;
+                        }
+                        Err(_) => {
+                            if !should_apply_chat_detail(
+                                shared,
+                                worker_gen,
+                                &cid,
+                                background_refresh,
+                            ) {
+                                return;
+                            }
+                        }
                     }
                     if q.active == Some(true) {
                         let consumed_grace = {
@@ -2884,18 +3016,30 @@ fn fetch_chat_detail(
                         report_global_error(handle, shared, q_err);
                         return;
                     }
-                    let was_queued = {
-                        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        s.session_gen == worker_gen
-                            && s.chat_poll
-                                .as_ref()
-                                .is_some_and(|p| p.chat_id == cid && p.queued)
-                    };
-                    if was_queued {
+                    if !q_err.is_not_found() {
                         eprintln!(
-                            "gm_android: get_queue after 404 for queued chat {cid} failed transiently: {q_err}"
+                            "gm_android: get_queue after 404 for chat {cid} failed transiently: {q_err}"
                         );
-                        let _ = record_chat_poll_backoff(shared, worker_gen, &cid, true);
+                        let was_queued = {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            if s.session_gen != worker_gen {
+                                return;
+                            }
+                            if let Some(p) = s.chat_poll.as_ref().filter(|p| p.chat_id == cid) {
+                                p.queued
+                            } else {
+                                s.chat_poll = Some(ActiveChatPoll {
+                                    chat_id: cid.clone(),
+                                    queued: false,
+                                    dispatch_404_grace: 0,
+                                    consecutive_errors: 0,
+                                    next_poll_at: None,
+                                });
+                                false
+                            }
+                        };
+                        let _ = record_chat_poll_backoff(shared, worker_gen, &cid, was_queued);
+                        report_global_error(handle, shared, q_err);
                         return;
                     }
                 }
@@ -5399,11 +5543,33 @@ mod tests {
         listener: std::net::TcpListener,
         responses: Vec<(&'static str, &'static str, String)>,
     ) -> std::thread::JoinHandle<Vec<String>> {
-        use std::io::{Read, Write};
+        use std::io::{ErrorKind, Read, Write};
+        listener
+            .set_nonblocking(true)
+            .expect("set mock listener nonblocking");
         std::thread::spawn(move || {
             let mut seen = Vec::new();
             for (expected, status, body) in responses {
-                let (mut stream, _) = listener.accept().expect("accept");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "timed out waiting for mock HTTP request matching {expected:?} (already saw: {seen:?})"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("mock HTTP accept failed: {err}"),
+                    }
+                };
+                stream
+                    .set_nonblocking(false)
+                    .expect("set accepted stream blocking");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("set mock stream read timeout");
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).expect("read");
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
@@ -5471,7 +5637,7 @@ mod tests {
             ],
         );
 
-        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        let (client, handle, mut rt, shared, tx, rx) = make_chat_test_harness(&origin);
         dispatch_chat_action(
             &client,
             &handle,
@@ -5515,7 +5681,7 @@ mod tests {
         );
         assert!(rt.state.chat.error_banner.is_none());
 
-        // Poll 2: left queue -> clears queued flag, fetches GET /api/chats/<id>, applies messages, clears chat_poll.
+        // Poll 2: left queue -> clears queued flag, fetches GET /api/chats/<id>, applies messages, clears chat_poll, emits PollActivity.
         poll_chat(&client, &handle, &shared, &tx, &chat_id);
         rt.frame(0.2);
         assert_eq!(
@@ -5530,6 +5696,14 @@ mod tests {
                 .is_some_and(|d| d.messages.len() == 1)
         );
         assert!(shared.lock().unwrap().chat_poll.is_none());
+        let mut saw_poll_activity = false;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, WorkerMsg::PollActivity) {
+                saw_poll_activity = true;
+                fetch_activity(&client, &handle, &shared, true);
+            }
+        }
+        assert!(saw_poll_activity, "settled idle must trigger PollActivity");
 
         let seen = server.join().unwrap();
         assert_eq!(seen.len(), 5);
@@ -5613,6 +5787,11 @@ mod tests {
                     "GET /api/queue ",
                     "200 OK",
                     r#"{"queue":[],"depth":0,"active":false}"#.to_string(),
+                ),
+                (
+                    "GET /api/chats/",
+                    "404 Not Found",
+                    r#"{"error":"Edition or request unavailable"}"#.to_string(),
                 ),
             ],
         );
@@ -5792,6 +5971,440 @@ mod tests {
                 .as_ref()
                 .is_some_and(|p| p.chat_id == chat_id && p.queued)
         );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn post_dequeue_unchanged_idle_and_waiting_keep_polling_until_running() {
+        use std::net::TcpListener;
+
+        // 1. Existing Idle chat: unchanged Idle right after dequeue keeps turn_status busy,
+        //    chat_poll alive, and does NOT emit PollActivity until a Running/settled response arrives.
+        let chat_id = "e".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let idle_detail = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "idle",
+            "messages": [{ "id": "m1", "role": "assistant", "text": "Old" }]
+        })
+        .to_string();
+        let running_detail = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "running",
+            "messages": [{ "id": "m1", "role": "assistant", "text": "Old" }]
+        })
+        .to_string();
+        let settled_detail = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "idle",
+            "messages": [
+                { "id": "m1", "role": "assistant", "text": "Old" },
+                { "id": "m2", "role": "assistant", "text": "New reply" }
+            ]
+        })
+        .to_string();
+        let queue_empty = serde_json::json!({
+            "queue": [],
+            "depth": 0,
+            "active": true
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                ("GET /api/queue ", "200 OK", queue_empty.clone()),
+                ("GET /api/chats/", "200 OK", idle_detail),
+                ("GET /api/chats/", "200 OK", running_detail),
+                ("GET /api/chats/", "200 OK", settled_detail),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        let baseline_detail: gm_core::chat::ChatDetailResponse =
+            serde_json::from_value(serde_json::json!({
+                "chat": chat_id,
+                "mode": "secretary",
+                "state": "idle",
+                "messages": [{ "id": "m1", "role": "assistant", "text": "Old" }]
+            }))
+            .unwrap();
+        rt.state.chat.set_detail(baseline_detail);
+        rt.state.chat.update_queued_position(&chat_id, 1, 1);
+        {
+            let mut sh = shared.lock().unwrap();
+            sh.active_chat_id = Some(chat_id.clone());
+            sh.chat_poll = Some(ActiveChatPoll {
+                chat_id: chat_id.clone(),
+                queued: true,
+                dispatch_404_grace: 0,
+                consecutive_errors: 0,
+                next_poll_at: None,
+            });
+        }
+
+        // Dequeue triggers GET /api/chats/<id> which returns unchanged Idle -> must stay busy & polling.
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.0);
+        assert!(rt.state.chat.turn_status.is_busy());
+        assert!(
+            shared
+                .lock()
+                .unwrap()
+                .chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == chat_id && !p.queued),
+            "chat_poll must stay alive while pending_dispatch keeps turn_status busy"
+        );
+        while let Ok(msg) = rx.try_recv() {
+            assert!(
+                !matches!(msg, WorkerMsg::PollActivity),
+                "PollActivity must not fire while pending_dispatch is still busy"
+            );
+        }
+
+        // Running response arrives -> clears pending_dispatch, keeps polling.
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.1);
+        assert!(rt.state.chat.turn_status.is_busy());
+        assert!(rt.state.chat.pending_dispatch.is_none());
+        assert!(shared.lock().unwrap().chat_poll.is_some());
+
+        // Settled Idle with new message -> clears chat_poll and emits PollActivity.
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Idle
+        );
+        assert!(shared.lock().unwrap().chat_poll.is_none());
+        let mut saw_poll_activity = false;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, WorkerMsg::PollActivity) {
+                saw_poll_activity = true;
+            }
+        }
+        assert!(saw_poll_activity, "settled idle must emit PollActivity");
+        server.join().unwrap();
+
+        // 2. Queued reply: unchanged Waiting response right after dequeue stays busy,
+        //    hides stale form, and keeps chat_poll alive.
+        let reply_chat_id = "f".repeat(32);
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin2 = format!("http://{}", listener2.local_addr().unwrap());
+        let waiting_detail = serde_json::json!({
+            "chat": reply_chat_id,
+            "mode": "secretary",
+            "state": "waiting",
+            "reservation_required": false,
+            "messages": [],
+            "forms": [{
+                "id": "form_wait",
+                "title": "Confirm",
+                "questions": []
+            }]
+        })
+        .to_string();
+        let server2 = serve_http_sequence(
+            listener2,
+            vec![
+                ("GET /api/queue ", "200 OK", queue_empty.clone()),
+                ("GET /api/chats/", "200 OK", waiting_detail),
+                ("GET /api/queue ", "200 OK", queue_empty),
+            ],
+        );
+
+        let (client2, handle2, mut rt2, shared2, tx2, rx2) = make_chat_test_harness(&origin2);
+        rt2.state.chat.select_chat(&reply_chat_id);
+        let initial_waiting: gm_core::chat::ChatDetailResponse =
+            serde_json::from_value(serde_json::json!({
+                "chat": reply_chat_id,
+                "mode": "secretary",
+                "state": "waiting",
+                "reservation_required": false,
+                "messages": [],
+                "forms": [{
+                    "id": "form_wait",
+                    "title": "Confirm",
+                    "questions": []
+                }]
+            }))
+            .unwrap();
+        rt2.state.chat.set_detail(initial_waiting);
+        rt2.state
+            .chat
+            .on_queued_reply_detected(&reply_chat_id, 1, 1);
+        {
+            let mut sh = shared2.lock().unwrap();
+            sh.active_chat_id = Some(reply_chat_id.clone());
+            sh.chat_poll = Some(ActiveChatPoll {
+                chat_id: reply_chat_id.clone(),
+                queued: true,
+                dispatch_404_grace: 0,
+                consecutive_errors: 0,
+                next_poll_at: None,
+            });
+        }
+
+        poll_chat(&client2, &handle2, &shared2, &tx2, &reply_chat_id);
+        rt2.frame(0.0);
+        assert!(rt2.state.chat.turn_status.is_busy());
+        assert!(
+            rt2.state
+                .chat
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.forms.is_empty()),
+            "stale form must stay hidden while post-dequeue Waiting settles"
+        );
+        assert!(
+            shared2
+                .lock()
+                .unwrap()
+                .chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == reply_chat_id && !p.queued),
+            "chat_poll must stay alive while reply pending_dispatch keeps turn_status busy"
+        );
+        while let Ok(msg) = rx2.try_recv() {
+            assert!(!matches!(msg, WorkerMsg::PollActivity));
+        }
+
+        server2.join().unwrap();
+    }
+
+    #[test]
+    fn reload_404_pump_queue_dispatch_race_recovers_on_recheck() {
+        use std::net::TcpListener;
+
+        let chat_id = "1".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let detail_dispatched = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "running",
+            "messages": [{ "id": "m1", "role": "user", "text": "Hello" }]
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "GET /api/chats/",
+                    "404 Not Found",
+                    r#"{"error":"Not found yet"}"#.to_string(),
+                ),
+                (
+                    "GET /api/queue ",
+                    "200 OK",
+                    r#"{"queue":[],"depth":0,"active":true}"#.to_string(),
+                ),
+                ("GET /api/chats/", "200 OK", detail_dispatched),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        shared.lock().unwrap().active_chat_id = Some(chat_id.clone());
+
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, false);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.chat.active_chat_id.as_deref(),
+            Some(chat_id.as_str())
+        );
+        assert!(rt.state.chat.error_banner.is_none());
+        assert!(rt.state.chat.turn_status.is_busy());
+        assert!(
+            rt.state
+                .chat
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.messages.len() == 1)
+        );
+        assert_eq!(
+            shared.lock().unwrap().active_chat_id.as_deref(),
+            Some(chat_id.as_str())
+        );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reload_404_with_transient_queue_500_preserves_conversation_and_backs_off() {
+        use std::net::TcpListener;
+
+        let chat_id = "2".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "GET /api/chats/",
+                    "404 Not Found",
+                    r#"{"error":"Not found"}"#.to_string(),
+                ),
+                (
+                    "GET /api/queue ",
+                    "500 Internal Server Error",
+                    r#"{"error":"Queue temporary failure"}"#.to_string(),
+                ),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        shared.lock().unwrap().active_chat_id = Some(chat_id.clone());
+
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, false);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.chat.active_chat_id.as_deref(),
+            Some(chat_id.as_str()),
+            "transient /api/queue 500 must never call on_conversation_unavailable"
+        );
+        assert!(rt.state.chat.error_banner.is_none());
+        let sh = shared.lock().unwrap();
+        assert_eq!(sh.active_chat_id.as_deref(), Some(chat_id.as_str()));
+        let poll = sh.chat_poll.as_ref().expect("chat_poll must be armed");
+        assert_eq!(poll.chat_id, chat_id);
+        assert!(!poll.queued);
+        assert_eq!(poll.consecutive_errors, 1);
+        assert!(poll.next_poll_at.is_some());
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reselect_idle_chat_with_queued_followup_restores_queued_and_arms_polling() {
+        use std::net::TcpListener;
+
+        let chat_id = "3".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let detail_idle = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "idle",
+            "messages": [{ "id": "m1", "role": "assistant", "text": "Previous" }]
+        })
+        .to_string();
+        let queue_followup = serde_json::json!({
+            "queue": [{ "work": "chat", "position": 2, "chat": chat_id }],
+            "depth": 3,
+            "active": true
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                ("GET /api/chats/", "200 OK", detail_idle),
+                ("GET /api/queue ", "200 OK", queue_followup),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, false);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.chat.active_chat_id.as_deref(),
+            Some(chat_id.as_str())
+        );
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 2,
+                depth: 3,
+            }
+        );
+        assert!(
+            shared
+                .lock()
+                .unwrap()
+                .chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == chat_id && p.queued),
+            "reselecting an Idle chat with queued follow-up must arm queued polling"
+        );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn poll_queued_chat_queue_endpoint_404_transitions_to_detail_fetch() {
+        use std::net::TcpListener;
+
+        let chat_id = "4".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let detail_running = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "running",
+            "messages": [{ "id": "m1", "role": "user", "text": "Hi" }]
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "GET /api/queue ",
+                    "404 Not Found",
+                    r#"{"error":"Not found"}"#.to_string(),
+                ),
+                ("GET /api/chats/", "200 OK", detail_running),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        rt.state.chat.update_queued_position(&chat_id, 1, 1);
+        {
+            let mut sh = shared.lock().unwrap();
+            sh.active_chat_id = Some(chat_id.clone());
+            sh.chat_poll = Some(ActiveChatPoll {
+                chat_id: chat_id.clone(),
+                queued: true,
+                dispatch_404_grace: 2,
+                consecutive_errors: 2,
+                next_poll_at: None,
+            });
+        }
+
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.0);
+
+        assert!(rt.state.chat.turn_status.is_busy());
+        assert!(!rt.state.chat.turn_status.is_queued());
+        assert!(rt.state.chat.pending_dispatch.is_none());
+        let sh = shared.lock().unwrap();
+        let poll = sh.chat_poll.as_ref().expect("chat_poll must remain armed");
+        assert_eq!(poll.chat_id, chat_id);
+        assert!(!poll.queued);
+        assert_eq!(poll.dispatch_404_grace, 0);
+        assert_eq!(poll.consecutive_errors, 0);
+        assert!(poll.next_poll_at.is_none());
 
         server.join().unwrap();
     }
