@@ -139,7 +139,7 @@ def country_flag(code):
 
 
 _LIFE_CATEGORY_RE = re.compile(
-    r"^(?:life(?:\s*(?:[·•—–:\-|/]|$))|本地生活(?:\s*(?:[·•—–:：\-|/]|$)))",
+    r"^(?:life|本地生活)(?:\s*(?:[·•—–:：\-|/]|$))",
     re.IGNORECASE,
 )
 

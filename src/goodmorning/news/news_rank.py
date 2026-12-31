@@ -142,10 +142,12 @@ _OPINION_RE = re.compile(
 )
 _LIFE_IMPACT_RE = re.compile(
     terms(
-        r"transit|transport|subway|metro|tube|underground|overground|rail|train\w*|shinkansen|"
+        r"transit|transport|subway|metro|tube|underground|overground|rail|shinkansen|"
+        r"bullet\s+train|commuter\s+train|(?:last|first)\s+trains?|"
+        r"train\s+(?:services?|lines?|stations?|delays?|cancellations?|disrupt\w*|strikes?|crash\w*|schedules?|operators?|fares?|tickets?|commut\w*|networks?|derail\w*)|"
         r"bus(?:es)?|ferry|ferries|airport|flights?|highway|motorway|freeway|bridge|tunnel|"
         r"road\w*|lane\s+closure\w*|station\w*|commut\w*|traffic|TfL|MRT|BART|MTA|Sound\s+Transit|"
-        r"(?<!air)(?<!air )(?<!US )(?<!U\.S\. )(?<!military )(?<!missile )(?<!drone )strike\w*|walkout\w*|closure\w*|closed|shut(?:s|ting)?\s+down|disrupt\w*|delay\w*|"
+        r"(?<!air)(?<!air )(?<!US )(?<!U\.S\. )(?<!military )(?<!missile )(?<!drone )strikes?|walkout\w*|closure\w*|closed|shut(?:s|ting)?\s+down|disrupt\w*|delay\w*|"
         r"divert\w*|exit[- ]only|free\s+(?:transit|rides?)|extended\s+(?:service|hours)|"
         r"weather\s+(?:warning|alert|advisory|watch)|met\s+office|storm\w*|flood\w*|blizzard\w*|"
         r"snow\s+(?:alert|warning|storm|forecast)|ice\s+warning|freezing|heatwave|"
@@ -170,32 +172,43 @@ _LIFE_IMPACT_RE = re.compile(
 )
 _LIFE_URGENT_RE = re.compile(
     terms(
-        r"(?<!air)(?<!air )(?<!US )(?<!U\.S\. )(?<!military )(?<!missile )(?<!drone )strike\w*|walkout\w*|closure\w*|shut(?:s|ting)?\s+down|outage\w*|blackout\w*|"
+        r"(?<!air)(?<!air )(?<!US )(?<!U\.S\. )(?<!military )(?<!missile )(?<!drone )strikes?|walkout\w*|closure\w*|shut(?:s|ting)?\s+down|outage\w*|blackout\w*|"
         r"flood\w*|storm\w*|blizzard\w*|warning|alert|advisory|evacuat\w*|blaze|exit[- ]only|"
         r"free\s+(?:transit|rides?)|extended\s+(?:service|hours)|road\s+closure\w*|lane\s+closure\w*",
         r"封站|封路|跳停|停运|延运|加开|限速|停电|停水|停气|寒潮|暴雪|暴雨|台风|冰冻|预警|重要天气提示|火灾|疏散|罢工|停课",
     ),
     re.IGNORECASE,
 )
+# Hard noise: geopolitics, isolated violent crime blotter, and forecast spam — always penalized.
+_LIFE_HARD_NOISE_RE = re.compile(
+    terms(
+        r"airstrikes?|(?:US|U\.S\.|military|missile|drone)\s+strikes?|missile\w*|nuclear|sanctions|tariffs?|trade\s+war|foreign\s+policy|"
+        r"diplomat\w*|UN\s+security\s+council|military\s+power|markets?\s+are\s+closed|"
+        r"stock\s+market|consumer\s+subsidy|chipmaking\s+gear|export\s+curbs?|"
+        r"stabbed|stabbing|shot\s+dead|murder\w*|homicide|manslaughter|"
+        r"man\s+in\s+court|woman\s+in\s+court|jailed\s+(?:for|after)|sentenced\s+to|shoplift\w*|"
+        r"arrested\s+(?:over|for|after)|tributes?\s+paid|fostered\s+more\s+than|"
+        r"\d+[- ]day\s+weather\s+forecast|hourly\s+weather\s+forecast",
+        r"军力报告|外交|制裁|关税|贸易战|导弹|空袭|股市|芯片禁令|"
+        r"学术年会|研修班|联合培养|签约|携手|高质量发展|失而复得|送回手机|劝阻不文明行为|讨薪|法院判了",
+    ),
+    re.IGNORECASE,
+)
+# Soft event/entertainment/sports noise: penalized UNLESS an explicit resident disruption
+# (e.g. "London road closures for World Cup final" / "London road closures for concert") is present.
 _LIFE_NOISE_RE = re.compile(
     terms(
         r"celebrity|actor|actress|singer|honours?\s+list|new\s+year\s+honours|strictly|gromit|"
         r"MBE|OBE|CBE|theatre\s+shows?|movie\s+review|film\s+review|concert|album|box\s+office|"
         r"fashion|restaurant\s+review|bucket[- ]list|visit\s+to|attractions?\s+staying\s+open|"
         r"museums?\s+and\s+attractions|best\s+restaurants|kidulting|wrestling|NJPW|orange\s+cat|"
+        r"football|soccer|basketball|baseball|hockey|striker|goalkeeper|midfielder|quarterback|"
         r"premier\s+league|NFL|NBA|MLB|NHL|NCAA|seahawks|practice\s+squad|player\s+grades|"
         r"touchdown|playoffs?|championship|world\s+cup|cricket\w*|rugby|tennis|match\s+report|"
-        r"transfer\s+news|coach\s+fired|goals?\s+scored|win\s+over|defeats?\s+|"
-        r"airstrikes?|(?:US|U\.S\.|military|missile|drone)\s+strikes?|missile\w*|nuclear|sanctions|tariffs?|trade\s+war|foreign\s+policy|"
-        r"diplomat\w*|UN\s+security\s+council|military\s+power|markets?\s+are\s+closed|"
-        r"stock\s+market|consumer\s+subsidy|chipmaking\s+gear|export\s+curbs?|"
-        r"murder\s+of\s+his|man\s+in\s+court|jailed\s+after|sentenced\s+to|shoplift\w*|"
-        r"stabbing\s+trial|tributes?\s+paid|fostered\s+more\s+than|"
-        r"\d+[- ]day\s+weather\s+forecast|hourly\s+weather\s+forecast",
+        r"transfer\s+news|coach\s+fired|goals?\s+scored|win\s+over|defeats?",
         r"明星|演员|歌手|网红|综艺|演唱会|票房|影评|剧评|八卦|恋情|穿搭|打卡|旅游攻略|"
         r"跨年玩法|美食推荐|萌宠|搞笑|英超|中超|NBA|CBA|足球|篮球|网球|比赛结果|比分|"
-        r"季后赛|夺冠|转会|球星|军力报告|外交|制裁|关税|贸易战|导弹|空袭|股市|芯片禁令|"
-        r"学术年会|研修班|联合培养|签约|携手|高质量发展|失而复得|送回手机|劝阻不文明行为|讨薪|法院判了",
+        r"季后赛|夺冠|转会|球星",
     ),
     re.IGNORECASE,
 )
@@ -277,8 +290,22 @@ def importance(story):
         signal(_AI_SHOW_HN_RE, -3, "self_promoted_project", title_only=True)
     elif story["section"] == "life":
         signal(_LIFE_IMPACT_RE, 6, "local_resident_impact")
-        signal(_LIFE_URGENT_RE, 2, "local_service_or_hazard_alert", title_only=True)
-        signal(_LIFE_NOISE_RE, -10, "life_noise_or_non_resident_topic", title_only=True)
+        urgent = signal(
+            _LIFE_URGENT_RE, 2, "local_service_or_hazard_alert", title_only=True
+        )
+        signal(
+            _LIFE_HARD_NOISE_RE,
+            -10,
+            "life_noise_or_non_resident_topic",
+            title_only=True,
+        )
+        if not urgent:
+            signal(
+                _LIFE_NOISE_RE,
+                -10,
+                "life_noise_or_non_resident_topic",
+                title_only=True,
+            )
     else:
         signal(_MAJOR_CONFLICT_RE, 8, "conflict_disaster_or_public_health")
         signal(_MAJOR_PUBLIC_AFFAIRS_RE, 7, "public_affairs_or_economic_consequence")

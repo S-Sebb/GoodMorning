@@ -12,10 +12,10 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -24,6 +24,7 @@ from goodmorning import weather
 from .news_cache import MAX_BYTES
 
 GEOCODE_CACHE_TTL = 30 * 86400
+_GEO_CACHE_MAX_BYTES = 16384
 _XML_UNSAFE_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _BING_CLICK_HOSTS = frozenset({"bing.com", "www.bing.com", "cn.bing.com"})
 _OPAQUE_WRAPPER_HOSTS = frozenset({"news.google.com"})
@@ -45,8 +46,8 @@ _FORECAST_SPAM_RE = re.compile(
 _TRACKING_PARAM_PREFIXES = ("utm_", "at_")
 _TRACKING_PARAM_NAMES = frozenset({"fbclid", "gclid", "ocid", "ref"})
 
-# Curated offline Pinyin -> Simplified Chinese fallback for major Chinese cities
-# so mainland China queries still work cleanly if geocoding is offline or fails.
+# Unambiguous offline Pinyin -> Simplified Chinese fallback for major Chinese cities
+# (homonyms like Suzhou/Fuzhou/Taizhou/Yulin/Yichun live in _CHINA_PROVINCE_CITY_ZH).
 _CHINA_CITY_ZH = {
     "beijing": "北京",
     "shanghai": "上海",
@@ -60,14 +61,12 @@ _CHINA_CITY_ZH = {
     "xian": "西安",
     "chongqing": "重庆",
     "tianjin": "天津",
-    "suzhou": "苏州",
     "changsha": "长沙",
     "qingdao": "青岛",
     "xiamen": "厦门",
     "dalian": "大连",
     "ningbo": "宁波",
     "hefei": "合肥",
-    "fuzhou": "福州",
     "zhengzhou": "郑州",
     "jinan": "济南",
     "harbin": "哈尔滨",
@@ -95,9 +94,68 @@ _CHINA_CITY_ZH = {
     "macau": "澳门",
 }
 
-# Unambiguous metro / transit / local aliases that belong to a city's resident life.
+# Province-qualified disambiguation for Chinese Pinyin homonyms.
+_CHINA_PROVINCE_CITY_ZH = {
+    ("suzhou", "jiangsu"): "苏州",
+    ("suzhou", "江苏"): "苏州",
+    ("suzhou", "anhui"): "宿州",
+    ("suzhou", "安徽"): "宿州",
+    ("fuzhou", "fujian"): "福州",
+    ("fuzhou", "福建"): "福州",
+    ("fuzhou", "jiangxi"): "抚州",
+    ("fuzhou", "江西"): "抚州",
+    ("taizhou", "jiangsu"): "泰州",
+    ("taizhou", "江苏"): "泰州",
+    ("taizhou", "zhejiang"): "台州",
+    ("taizhou", "浙江"): "台州",
+    ("yulin", "guangxi"): "玉林",
+    ("yulin", "广西"): "玉林",
+    ("yulin", "shaanxi"): "榆林",
+    ("yulin", "陕西"): "榆林",
+    ("yichun", "jiangxi"): "宜春",
+    ("yichun", "江西"): "宜春",
+    ("yichun", "heilongjiang"): "伊春",
+    ("yichun", "黑龙江"): "伊春",
+}
+
+_CHINA_ADMIN1_ZH = {
+    "anhui": "安徽",
+    "beijing": "北京",
+    "chongqing": "重庆",
+    "fujian": "福建",
+    "gansu": "甘肃",
+    "guangdong": "广东",
+    "guangxi": "广西",
+    "guizhou": "贵州",
+    "hainan": "海南",
+    "hebei": "河北",
+    "heilongjiang": "黑龙江",
+    "henan": "河南",
+    "hubei": "湖北",
+    "hunan": "湖南",
+    "inner mongolia": "内蒙古",
+    "jiangsu": "江苏",
+    "jiangxi": "江西",
+    "jilin": "吉林",
+    "liaoning": "辽宁",
+    "ningxia": "宁夏",
+    "qinghai": "青海",
+    "shaanxi": "陕西",
+    "shandong": "山东",
+    "shanghai": "上海",
+    "shanxi": "山西",
+    "sichuan": "四川",
+    "tianjin": "天津",
+    "tibet": "西藏",
+    "xinjiang": "新疆",
+    "yunnan": "云南",
+    "zhejiang": "浙江",
+}
+
+# Country-scoped metro / transit / local aliases so homonyms (e.g. London, ON vs London, GB)
+# never inherit foreign transit/airport aliases.
 _CITY_ALIASES = {
-    "london": (
+    ("GB", "london"): (
         "london",
         "tfl",
         "london underground",
@@ -107,11 +165,11 @@ _CITY_ALIASES = {
         "heathrow",
         "gatwick",
     ),
-    "manchester": ("manchester", "greater manchester", "metrolink", "salford"),
-    "birmingham": ("birmingham", "west midlands"),
-    "edinburgh": ("edinburgh", "lothian"),
-    "glasgow": ("glasgow", "strathclyde"),
-    "seattle": (
+    ("GB", "manchester"): ("manchester", "greater manchester", "metrolink", "salford"),
+    ("GB", "birmingham"): ("birmingham", "west midlands"),
+    ("GB", "edinburgh"): ("edinburgh", "lothian"),
+    ("GB", "glasgow"): ("glasgow", "strathclyde"),
+    ("US", "seattle"): (
         "seattle",
         "king county",
         "puget sound",
@@ -121,7 +179,7 @@ _CITY_ALIASES = {
         "wsdot",
         "sdot",
     ),
-    "new york": (
+    ("US", "new york"): (
         "new york",
         "nyc",
         "manhattan",
@@ -129,19 +187,24 @@ _CITY_ALIASES = {
         "queens",
         "bronx",
         "mta",
-        "subway",
     ),
-    "san francisco": ("san francisco", "bay area", "bart", "muni", "caltrain"),
-    "los angeles": ("los angeles", "la metro", "socal", "lax"),
-    "chicago": ("chicago", "cta", "metra", "cook county"),
-    "boston": ("boston", "mbta", "greater boston"),
-    "washington": ("washington", "d.c.", "wmata", "metro"),
-    "toronto": ("toronto", "ttc", "gta", "go transit"),
-    "vancouver": ("vancouver", "translink", "lower mainland", "metro vancouver"),
-    "montreal": ("montreal", "montréal", "stm"),
-    "melbourne": ("melbourne", "victoria", "ptv", "yarra trams"),
-    "sydney": ("sydney", "nsw", "transport for nsw"),
-    "tokyo": (
+    ("US", "san francisco"): ("san francisco", "bay area", "bart", "muni", "caltrain"),
+    ("US", "los angeles"): ("los angeles", "la metro", "socal", "lax"),
+    ("US", "chicago"): ("chicago", "cta", "metra", "cook county"),
+    ("US", "boston"): ("boston", "mbta", "greater boston"),
+    ("US", "washington"): ("washington", "d.c.", "wmata"),
+    ("CA", "toronto"): ("toronto", "ttc", "gta", "go transit"),
+    ("CA", "vancouver"): (
+        "vancouver",
+        "translink",
+        "lower mainland",
+        "metro vancouver",
+    ),
+    ("CA", "montreal"): ("montreal", "montréal", "stm"),
+    ("CA", "montréal"): ("montreal", "montréal", "stm"),
+    ("AU", "melbourne"): ("melbourne", "victoria", "ptv", "yarra trams"),
+    ("AU", "sydney"): ("sydney", "nsw", "transport for nsw"),
+    ("JP", "tokyo"): (
         "tokyo",
         "shibuya",
         "shinjuku",
@@ -150,21 +213,135 @@ _CITY_ALIASES = {
         "narita",
         "tokaido shinkansen",
     ),
-    "shanghai": ("上海", "申城", "抵沪", "在沪", "返沪", "浦东", "虹桥"),
-    "beijing": ("北京", "京城", "进京", "离京", "返京", "首都机场", "大兴机场"),
-    "guangzhou": ("广州", "羊城", "穗", "白云机场"),
-    "shenzhen": ("深圳", "鹏城", "宝安机场"),
-    "chengdu": ("成都", "蓉城", "天府机场", "双流机场"),
-    "hangzhou": ("杭州", "萧山机场"),
-    "chongqing": ("重庆", "渝", "江北机场"),
-    "wuhan": ("武汉", "天河机场"),
-    "nanjing": ("南京", "禄口机场"),
-    "tianjin": ("天津", "滨海机场"),
-    "xi'an": ("西安", "咸阳机场"),
-    "xian": ("西安", "咸阳机场"),
+    ("CN", "shanghai"): ("上海", "申城", "抵沪", "在沪", "返沪", "浦东", "虹桥"),
+    ("CN", "上海"): ("上海", "申城", "抵沪", "在沪", "返沪", "浦东", "虹桥"),
+    ("CN", "beijing"): ("北京", "京城", "进京", "离京", "返京", "首都机场", "大兴机场"),
+    ("CN", "北京"): ("北京", "京城", "进京", "离京", "返京", "首都机场", "大兴机场"),
+    ("CN", "guangzhou"): ("广州", "羊城", "穗", "白云机场"),
+    ("CN", "广州"): ("广州", "羊城", "穗", "白云机场"),
+    ("CN", "shenzhen"): ("深圳", "鹏城", "宝安机场"),
+    ("CN", "深圳"): ("深圳", "鹏城", "宝安机场"),
+    ("CN", "chengdu"): ("成都", "蓉城", "天府机场", "双流机场"),
+    ("CN", "成都"): ("成都", "蓉城", "天府机场", "双流机场"),
+    ("CN", "hangzhou"): ("杭州", "萧山机场"),
+    ("CN", "杭州"): ("杭州", "萧山机场"),
+    ("CN", "chongqing"): ("重庆", "渝", "江北机场"),
+    ("CN", "重庆"): ("重庆", "渝", "江北机场"),
+    ("CN", "wuhan"): ("武汉", "天河机场"),
+    ("CN", "武汉"): ("武汉", "天河机场"),
+    ("CN", "nanjing"): ("南京", "禄口机场"),
+    ("CN", "南京"): ("南京", "禄口机场"),
+    ("CN", "tianjin"): ("天津", "滨海机场"),
+    ("CN", "天津"): ("天津", "滨海机场"),
+    ("CN", "xi'an"): ("西安", "咸阳机场"),
+    ("CN", "xian"): ("西安", "咸阳机场"),
+    ("CN", "西安"): ("西安", "咸阳机场"),
+}
+
+# Primary globally unambiguous metros whose bare city name + market is cleanest for Bing search.
+# Other cities with a distinct admin1 (e.g. Springfield, Illinois vs Springfield, Missouri;
+# London, Ontario; Birmingham, Alabama) include admin1 in their search query.
+_PRIMARY_UNAMBIGUOUS_METROS = frozenset(
+    {
+        ("GB", "london"),
+        ("US", "new york"),
+        ("US", "seattle"),
+        ("US", "chicago"),
+        ("US", "los angeles"),
+        ("US", "san francisco"),
+        ("US", "boston"),
+        ("US", "houston"),
+        ("US", "miami"),
+        ("US", "atlanta"),
+        ("US", "denver"),
+        ("CA", "toronto"),
+        ("CA", "vancouver"),
+        ("CA", "montreal"),
+        ("CA", "montréal"),
+        ("CA", "calgary"),
+        ("CA", "ottawa"),
+        ("AU", "sydney"),
+        ("AU", "melbourne"),
+        ("AU", "brisbane"),
+        ("AU", "perth"),
+        ("JP", "tokyo"),
+        ("JP", "osaka"),
+        ("FR", "paris"),
+        ("DE", "berlin"),
+        ("DE", "munich"),
+    }
+)
+
+_US_STATES = {
+    "alabama": "AL",
+    "alaska": "AK",
+    "arizona": "AZ",
+    "arkansas": "AR",
+    "california": "CA",
+    "colorado": "CO",
+    "connecticut": "CT",
+    "delaware": "DE",
+    "district of columbia": "DC",
+    "florida": "FL",
+    "georgia": "GA",
+    "hawaii": "HI",
+    "idaho": "ID",
+    "illinois": "IL",
+    "indiana": "IN",
+    "iowa": "IA",
+    "kansas": "KS",
+    "kentucky": "KY",
+    "louisiana": "LA",
+    "maine": "ME",
+    "maryland": "MD",
+    "massachusetts": "MA",
+    "michigan": "MI",
+    "minnesota": "MN",
+    "mississippi": "MS",
+    "missouri": "MO",
+    "montana": "MT",
+    "nebraska": "NE",
+    "nevada": "NV",
+    "new hampshire": "NH",
+    "new jersey": "NJ",
+    "new mexico": "NM",
+    "new york": "NY",
+    "north carolina": "NC",
+    "north dakota": "ND",
+    "ohio": "OH",
+    "oklahoma": "OK",
+    "oregon": "OR",
+    "pennsylvania": "PA",
+    "rhode island": "RI",
+    "south carolina": "SC",
+    "south dakota": "SD",
+    "tennessee": "TN",
+    "texas": "TX",
+    "utah": "UT",
+    "vermont": "VT",
+    "virginia": "VA",
+    "washington": "WA",
+    "west virginia": "WV",
+    "wisconsin": "WI",
+    "wyoming": "WY",
+}
+
+_CA_PROVINCES = {
+    "alberta": "AB",
+    "british columbia": "BC",
+    "manitoba": "MB",
+    "new brunswick": "NB",
+    "newfoundland and labrador": "NL",
+    "nova scotia": "NS",
+    "ontario": "ON",
+    "prince edward island": "PE",
+    "quebec": "QC",
+    "québec": "QC",
+    "saskatchewan": "SK",
 }
 
 # Live-verified curated city/metro regional RSS feeds.
+# Feeds with multi_city=True span multiple distinct cities/provinces and apply locality filtering.
 _CURATED_CITY_FEEDS = {
     ("GB", "london"): [
         {
@@ -188,6 +365,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/manchester/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "birmingham"): [
@@ -212,6 +390,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://feeds.bbci.co.uk/news/england/bristol/rss.xml",
             "lean": "center",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("GB", "leeds"): [
@@ -276,6 +455,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "victoria"): [
@@ -284,6 +464,7 @@ _CURATED_CITY_FEEDS = {
             "url": "https://www.cbc.ca/webfeed/rss/rss-canada-britishcolumbia",
             "lean": "unrated",
             "priority": 1,
+            "multi_city": True,
         },
     ],
     ("CA", "montreal"): [
@@ -373,6 +554,21 @@ _TRANSPORT_COUNTRIES = frozenset({"GB", "IE", "AU", "NZ", "SG"})
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
+def _looks_like_numeric_ip_shorthand(host):
+    """True for non-dotted or numeric/hex/octal IPv4 shorthand hosts like 127.1, 2130706433, 0x7f000001."""
+    labels = host.split(".")
+    if not labels or len(labels) > 4:
+        return False
+    for label in labels:
+        if not label:
+            return True
+        try:
+            int(label, 0)
+        except ValueError:
+            return False
+    return True
+
+
 def _is_public_url(url, *, require_https=False):
     if not isinstance(url, str):
         return False
@@ -381,7 +577,10 @@ def _is_public_url(url, *, require_https=False):
         return False
     try:
         parts = urllib.parse.urlsplit(raw)
+        port = parts.port
     except ValueError:
+        return False
+    if port is not None and not 1 <= port <= 65535:
         return False
     schemes = ("https",) if require_https else ("http", "https")
     if parts.scheme.lower() not in schemes:
@@ -399,7 +598,9 @@ def _is_public_url(url, *, require_https=False):
         addr = ipaddress.ip_address(host)
     except ValueError:
         addr = None
-    if addr is not None and not addr.is_global:
+    if addr is not None:
+        return bool(addr.is_global)
+    if _looks_like_numeric_ip_shorthand(host):
         return False
     return True
 
@@ -432,7 +633,9 @@ def decode_redirect_url(url):
     host = (parts.hostname or "").lower()
     if host in _OPAQUE_WRAPPER_HOSTS:
         return ""
-    if host in _BING_CLICK_HOSTS and "apiclick" in parts.path.lower():
+    if host in _BING_CLICK_HOSTS:
+        if "apiclick" not in parts.path.lower():
+            return ""
         qs = urllib.parse.parse_qs(parts.query)
         targets = qs.get("url") or qs.get("r") or []
         if not targets:
@@ -507,26 +710,50 @@ def _cache_file(cache_dir, key):
     return Path(cache_dir) / "life_geocode" / f"{digest}.json"
 
 
+def _valid_cached_location(data):
+    if not isinstance(data, dict):
+        return False
+    str_keys = ("raw", "city", "zh_city", "admin1", "country", "region")
+    if any(not isinstance(data.get(k), str) for k in str_keys):
+        return False
+    if type(data.get("is_china")) is not bool:
+        return False
+    return True
+
+
 def _read_geo_cache(path):
     if not path:
         return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        if path.is_symlink() or not path.is_file():
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        raw = path.read_bytes()
-        if len(raw) > 16384:
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(_GEO_CACHE_MAX_BYTES + 1)
+        if len(raw) > _GEO_CACHE_MAX_BYTES:
             return None
         obj = json.loads(raw)
         if (
             isinstance(obj, dict)
             and obj.get("v") == 1
-            and isinstance(obj.get("fetched_at"), (int, float))
+            and type(obj.get("fetched_at")) in (int, float)
             and 0 <= time.time() - obj["fetched_at"] < GEOCODE_CACHE_TTL
-            and isinstance(obj.get("data"), dict)
+            and _valid_cached_location(obj.get("data"))
         ):
             return obj["data"]
     except (OSError, ValueError):
         return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     return None
 
 
@@ -557,23 +784,82 @@ def _write_geo_cache(path, data):
                 pass
 
 
-def _lookup_china_zh_name(city_name, timeout=8):
-    """Resolve an ASCII Chinese city name to Simplified Chinese via Open-Meteo."""
+def _admin1_matches_zh(target_admin1, candidate_admin1):
+    if not target_admin1 or not candidate_admin1:
+        return False
+    t = target_admin1.strip().casefold()
+    c = candidate_admin1.strip().casefold()
+    if t == c or t in c or c in t:
+        return True
+    mapped = _CHINA_ADMIN1_ZH.get(t)
+    if mapped and mapped in candidate_admin1:
+        return True
+    return False
+
+
+def _lookup_china_zh_name(
+    city_name, *, admin1="", latitude=None, longitude=None, timeout=8
+):
+    """Resolve an ASCII Chinese city name to Simplified Chinese via Open-Meteo,
+    disambiguating homonyms (e.g. Suzhou Anhui vs Suzhou Jiangsu) by coordinates and admin1."""
     q = urllib.parse.urlencode(
-        {"name": city_name, "count": 5, "language": "zh", "format": "json"}
+        {"name": city_name, "count": 10, "language": "zh", "format": "json"}
     )
     data = weather.http_get_json(
         "https://geocoding-api.open-meteo.com/v1/search?" + q, timeout=timeout
     )
+    cn_candidates = []
     for item in data.get("results") or []:
         if not isinstance(item, dict):
             continue
         if str(item.get("country_code", "")).upper() != "CN":
             continue
         name = str(item.get("name") or "").strip()
-        if name and _CJK_RE.search(name):
+        if not name or not _CJK_RE.search(name):
+            continue
+        cn_candidates.append(item)
+    if not cn_candidates:
+        return ""
+
+    # 1. Prefer closest coordinate match when geocode coordinates are available.
+    if latitude is not None and longitude is not None:
+        best = None
+        best_dist = float("inf")
+        for item in cn_candidates:
+            ilat, ilon = item.get("latitude"), item.get("longitude")
+            if isinstance(ilat, (int, float)) and isinstance(ilon, (int, float)):
+                dist = weather.haversine_km(latitude, longitude, ilat, ilon)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = item
+        if best is not None and best_dist <= 60.0:
+            name = str(best["name"]).strip()
             return name.removesuffix("市") if len(name) > 2 else name
-    return ""
+
+    # 2. Match province / admin1 when provided.
+    if admin1:
+        for item in cn_candidates:
+            if _admin1_matches_zh(admin1, str(item.get("admin1") or "")):
+                name = str(item["name"]).strip()
+                return name.removesuffix("市") if len(name) > 2 else name
+        # Admin1 was explicitly given and did not match any candidate: do not guess a wrong province.
+        return ""
+
+    name = str(cn_candidates[0]["name"]).strip()
+    return name.removesuffix("市") if len(name) > 2 else name
+
+
+def _offline_china_zh_name(city_name, admin1=""):
+    key = (city_name or "").strip().casefold()
+    if not key:
+        return ""
+    if admin1:
+        a = admin1.strip().casefold()
+        mapped_admin = _CHINA_ADMIN1_ZH.get(a, "")
+        for cand_admin in (a, mapped_admin):
+            if cand_admin and (key, cand_admin) in _CHINA_PROVINCE_CITY_ZH:
+                return _CHINA_PROVINCE_CITY_ZH[(key, cand_admin)]
+    return _CHINA_CITY_ZH.get(key, "")
 
 
 def resolve_location(
@@ -589,7 +875,8 @@ def resolve_location(
 ):
     """Resolve city/admin/country/zh_city metadata with caching and safe fallback.
 
-    Never raises network or geocoding errors so news collection never fails.
+    Never raises network or geocoding errors so news collection never fails,
+    and never caches failed/degraded fallback results.
     """
     parsed = parse_city_string(city, region)
     raw = parsed["raw"]
@@ -605,12 +892,16 @@ def resolve_location(
     resolved_city = parsed["city"]
     admin1 = parsed["admin1"]
     country = parsed["country"]
+    latitude = None
+    longitude = None
     geo_fn = geocode_fn or weather.openmeteo_geocode
+    geo_ok = False
 
     if not offline:
         try:
             geo = geo_fn(raw, timeout=timeout)
-            if isinstance(geo, dict):
+            if isinstance(geo, dict) and (geo.get("city") or geo.get("country")):
+                geo_ok = True
                 if isinstance(geo.get("city"), str) and geo["city"].strip():
                     resolved_city = geo["city"].strip()
                 if isinstance(geo.get("admin1"), str) and geo["admin1"].strip():
@@ -618,13 +909,19 @@ def resolve_location(
                 if isinstance(geo.get("country"), str) and geo["country"].strip():
                     cc = geo["country"].strip().upper()
                     country = "GB" if cc == "UK" else cc
+                if isinstance(geo.get("latitude"), (int, float)) and isinstance(
+                    geo.get("longitude"), (int, float)
+                ):
+                    latitude = float(geo["latitude"])
+                    longitude = float(geo["longitude"])
         except Exception:
-            pass
+            geo_ok = False
 
     is_china = weather.is_mainland_china(
         region=parsed["region"], country=country, timezone=""
     )
     zh_city = ""
+    zh_ok = True
     if is_china or _CJK_RE.search(resolved_city) or _CJK_RE.search(parsed["city"]):
         if _CJK_RE.search(parsed["city"]):
             cand = parsed["city"].strip()
@@ -633,17 +930,30 @@ def resolve_location(
             cand = resolved_city.strip()
             zh_city = cand.removesuffix("市") if len(cand) > 2 else cand
         else:
-            zh_city = (
-                _CHINA_CITY_ZH.get(parsed["city"].casefold())
-                or _CHINA_CITY_ZH.get(resolved_city.casefold())
-                or ""
-            )
+            zh_city = _offline_china_zh_name(
+                parsed["city"], admin1
+            ) or _offline_china_zh_name(resolved_city, admin1)
             if not zh_city and not offline:
+                zh_ok = False
                 lookup = zh_lookup_fn or _lookup_china_zh_name
                 try:
-                    zh_city = lookup(parsed["city"], timeout=timeout) or ""
+                    if zh_lookup_fn is not None:
+                        zh_city = lookup(parsed["city"], timeout=timeout) or ""
+                    else:
+                        zh_city = (
+                            lookup(
+                                parsed["city"],
+                                admin1=admin1,
+                                latitude=latitude,
+                                longitude=longitude,
+                                timeout=timeout,
+                            )
+                            or ""
+                        )
+                    zh_ok = bool(zh_city)
                 except Exception:
                     zh_city = ""
+                    zh_ok = False
 
     result = {
         "raw": raw,
@@ -654,56 +964,108 @@ def resolve_location(
         "region": "mainland-china" if is_china else "global",
         "is_china": is_china,
     }
-    if not offline and cfile is not None:
+    if not offline and cfile is not None and geo_ok and zh_ok:
         _write_geo_cache(cfile, result)
     return result
 
 
 def location_terms(location):
-    """Terms that confirm a search result belongs to the user's city/metro."""
+    """Country-scoped terms that confirm a search result belongs to the user's city/metro."""
     terms = []
-    for raw in (location.get("zh_city"), location.get("city")):
-        val = (raw or "").strip()
-        if val and val.casefold() not in {t.casefold() for t in terms}:
-            terms.append(val)
-    city_key = (location.get("city") or "").strip().casefold()
-    raw_first = (location.get("raw") or "").split(",")[0].strip().casefold()
-    for key in (city_key, raw_first):
-        for alias in _CITY_ALIASES.get(key, ()):
-            if alias.casefold() not in {t.casefold() for t in terms}:
-                terms.append(alias)
+    seen = set()
+
+    def add(val):
+        cleaned = (val or "").strip()
+        if cleaned and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold())
+            terms.append(cleaned)
+
+    country = (location.get("country") or "").upper()
+    if not country and location.get("is_china"):
+        country = "CN"
+
+    add(location.get("zh_city"))
+    add(location.get("city"))
+
+    lookup_keys = [
+        (location.get("zh_city") or "").strip().casefold(),
+        (location.get("city") or "").strip().casefold(),
+        (location.get("raw") or "").split(",")[0].strip().casefold(),
+    ]
+    for key in lookup_keys:
+        if not key:
+            continue
+        for alias in _CITY_ALIASES.get((country, key), ()):
+            add(alias)
     return tuple(terms)
 
 
+def _needs_admin1_in_query(location):
+    city = (location.get("city") or "").strip()
+    admin1 = (location.get("admin1") or "").strip()
+    country = (location.get("country") or "").upper()
+    if not city or not admin1:
+        return False
+    if admin1.casefold() == city.casefold():
+        return False
+    if (country, city.casefold()) in _PRIMARY_UNAMBIGUOUS_METROS:
+        return False
+    return True
+
+
 def _wrong_place_pattern(location):
-    """Filter out obvious homonym cities in other countries (e.g. London, OH for London, GB)."""
+    """Filter out obvious homonym cities in other states/provinces/countries."""
     city = (location.get("city") or "").strip()
     country = (location.get("country") or "").upper()
+    admin1 = (location.get("admin1") or "").strip()
     if not city or not country:
         return None
     escaped = re.escape(city)
-    if country == "GB" and city.casefold() == "london":
-        return re.compile(
-            rf"\b{escaped}\s*,\s*(?:OH|Ohio|KY|Kentucky|ON|Ontario|TX|Texas|AR|Arkansas)\b",
-            re.IGNORECASE,
-        )
+    all_us_codes = sorted(_US_STATES.values())
+    all_ca_codes = sorted(set(_CA_PROVINCES.values()))
+
     if country == "GB":
-        return re.compile(
-            rf"\b{escaped}\s*,\s*(?:OH|MA|MD|NY|PA|VA|TX|CA|WA|OR|MI|MN|WI|IL|IN|KY|NC|SC|GA|FL|AL|TN|MO|IA|KS|NE|OK|AR|LA|MS|CO|UT|AZ|NM|NV|ID|MT|WY|ND|SD|AK|HI|ON|Ontario|BC|Alberta)\b"
-        )
+        us_ca_tokens = [
+            *all_us_codes,
+            "Ohio",
+            "Kentucky",
+            "Texas",
+            "Arkansas",
+            "Ontario",
+            "Alberta",
+            "British Columbia",
+            "Nova Scotia",
+            *all_ca_codes,
+        ]
+        joined = "|".join(re.escape(tok) for tok in us_ca_tokens)
+        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+
     if country == "US":
-        admin1 = (location.get("admin1") or "").strip()
-        if admin1 and city.casefold() in (
-            "cambridge",
-            "oxford",
-            "manchester",
-            "birmingham",
-            "york",
-            "richmond",
-        ):
-            return re.compile(
-                rf"\b{escaped}\s*,\s*(?:UK|England|Ontario)\b", re.IGNORECASE
-            )
+        own_norm = admin1.casefold()
+        own_code = _US_STATES.get(own_norm, admin1.upper() if len(admin1) == 2 else "")
+        other_tokens = ["UK", "England", "Ontario", "Alberta", "Nova Scotia", "BC"]
+        if own_code:
+            for name, code in _US_STATES.items():
+                if code != own_code:
+                    other_tokens.append(code)
+                    other_tokens.append(name)
+        joined = "|".join(re.escape(tok) for tok in other_tokens)
+        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+
+    if country == "CA":
+        own_norm = admin1.casefold()
+        own_code = _CA_PROVINCES.get(
+            own_norm, admin1.upper() if len(admin1) == 2 else ""
+        )
+        other_tokens = ["UK", "England", *all_us_codes, "Ohio", "Kentucky"]
+        if own_code:
+            for name, code in _CA_PROVINCES.items():
+                if code != own_code:
+                    other_tokens.append(code)
+                    other_tokens.append(name)
+        joined = "|".join(re.escape(tok) for tok in other_tokens)
+        return re.compile(rf"\b{escaped}\s*,\s*(?:{joined})\b", re.IGNORECASE)
+
     return None
 
 
@@ -762,13 +1124,18 @@ def build_life_feeds(location):
         if (country, k) in _CURATED_CITY_FEEDS:
             matched_city_feed = True
             for spec in _CURATED_CITY_FEEDS[(country, k)]:
+                multi_city = bool(spec.get("multi_city"))
+                feed_entry = {
+                    key: value for key, value in spec.items() if key != "multi_city"
+                }
                 feeds.append(
                     {
-                        **spec,
+                        **feed_entry,
                         "section": "life",
                         "role": "journalism",
                         "is_bing": False,
-                        "location_terms": None,  # Metro feed is already city-scoped.
+                        # Multi-city regional feeds (e.g. CBC BC) filter to the user's city.
+                        "location_terms": loc_terms if multi_city else None,
                         "wrong_place_re": wrong_re,
                     }
                 )
@@ -814,6 +1181,7 @@ def build_life_feeds(location):
             )
     else:
         market = _BING_MARKETS.get(country, "")
+        query_place = f"{city} {admin1}" if _needs_admin1_in_query(location) else city
         transit_word = (
             "train"
             if country == "JP"
@@ -822,8 +1190,8 @@ def build_life_feeds(location):
         for topic in (transit_word, "traffic", "weather"):
             feeds.append(
                 {
-                    "name": f"Bing Life ({city} {topic})",
-                    "url": _bing_rss_url(f"{city} {topic}", market=market),
+                    "name": f"Bing Life ({query_place} {topic})",
+                    "url": _bing_rss_url(f"{query_place} {topic}", market=market),
                     "section": "life",
                     "lean": "unrated",
                     "role": "journalism",
@@ -917,13 +1285,12 @@ def fetch_life_rss(
     if len(data) > MAX_BYTES:
         raise ValueError("response exceeds 4 MiB limit")
     stripped = data.lstrip(b"\xef\xbb\xbf \r\n\t")
-    if not stripped.startswith(b"<") or _XML_UNSAFE_RE.search(stripped[:4096]):
+    if not stripped.startswith(b"<") or _XML_UNSAFE_RE.search(stripped):
         raise ValueError("invalid or unsafe XML feed")
     root = ET.fromstring(stripped)
     if root.tag not in (
         "rss",
         "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF",
-        "{http://www.w3.org/2005/Atom}feed",
     ):
         raise ValueError("unrecognized feed format")
 

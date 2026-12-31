@@ -37,10 +37,34 @@ fn draw_union_jack(mut shape: Shape, ox: f32, oy: f32, w: f32, h: f32) -> Shape 
     let avg = (sx + sy) * 0.5;
     shape = shape
         .rect([ox, oy, w, h], navy)
-        .segment([ox, oy], [ox + w, oy + h], 5.0 * avg, rune::LineCap::Butt, white)
-        .segment([ox + w, oy], [ox, oy + h], 5.0 * avg, rune::LineCap::Butt, white)
-        .segment([ox, oy], [ox + w, oy + h], 2.0 * avg, rune::LineCap::Butt, red)
-        .segment([ox + w, oy], [ox, oy + h], 2.0 * avg, rune::LineCap::Butt, red)
+        .segment(
+            [ox, oy],
+            [ox + w, oy + h],
+            5.0 * avg,
+            rune::LineCap::Butt,
+            white,
+        )
+        .segment(
+            [ox + w, oy],
+            [ox, oy + h],
+            5.0 * avg,
+            rune::LineCap::Butt,
+            white,
+        )
+        .segment(
+            [ox, oy],
+            [ox + w, oy + h],
+            2.0 * avg,
+            rune::LineCap::Butt,
+            red,
+        )
+        .segment(
+            [ox + w, oy],
+            [ox, oy + h],
+            2.0 * avg,
+            rune::LineCap::Butt,
+            red,
+        )
         .rect([ox + 11.5 * sx, oy, 7.0 * sx, h], white)
         .rect([ox, oy + 6.5 * sy, w, 7.0 * sy], white)
         .rect([ox + 13.0 * sx, oy, 4.0 * sx, h], red)
@@ -103,17 +127,18 @@ fn render_country_flag(code: &str, theme: &Theme) -> El {
                 let red = Color::srgb_u8(0xde, 0x35, 0x44);
                 let gold = Color::srgb_u8(0xff, 0xe2, 0x8b);
                 shape = shape.rect([0.0, 0.0, w, h], red);
-                shape = shape.fill(star_points(5.0 * sx, 5.0 * sy, 3.0 * sx, 1.18 * sx, 0.0), gold);
+                shape = shape.fill(
+                    star_points(5.0 * sx, 5.0 * sy, 3.0 * sx, 1.18 * sx, 0.0),
+                    gold,
+                );
                 for (x, y, rot) in [
                     (10.0, 2.0, -32.0),
                     (12.0, 4.0, -68.0),
                     (12.0, 7.0, -104.0),
                     (10.0, 9.0, -142.0),
                 ] {
-                    shape = shape.fill(
-                        star_points(x * sx, y * sy, 1.05 * sx, 0.42 * sx, rot),
-                        gold,
-                    );
+                    shape =
+                        shape.fill(star_points(x * sx, y * sy, 1.05 * sx, 0.42 * sx, rot), gold);
                 }
             }
             "GB" => {
@@ -194,21 +219,29 @@ fn render_country_flag(code: &str, theme: &Theme) -> El {
             }
             "JP" => {
                 let red = Color::srgb_u8(0xbc, 0x00, 0x2d);
-                shape = shape
-                    .rect([0.0, 0.0, w, h], white)
-                    .rounded_rect([9.0 * sx, 4.0 * sy, 12.0 * sx, 12.0 * sy], 6.0 * sy, red);
+                shape = shape.rect([0.0, 0.0, w, h], white).rounded_rect(
+                    [9.0 * sx, 4.0 * sy, 12.0 * sx, 12.0 * sy],
+                    6.0 * sy,
+                    red,
+                );
             }
             "DE" => {
                 shape = shape
                     .rect([0.0, 0.0, w, h / 3.0], Color::srgb_u8(0x1f, 0x1f, 0x1f))
                     .rect([0.0, h / 3.0, w, h / 3.0], Color::srgb_u8(0xdd, 0x00, 0x00))
-                    .rect([0.0, h * 2.0 / 3.0, w, h / 3.0], Color::srgb_u8(0xff, 0xce, 0x00));
+                    .rect(
+                        [0.0, h * 2.0 / 3.0, w, h / 3.0],
+                        Color::srgb_u8(0xff, 0xce, 0x00),
+                    );
             }
             "FR" => {
                 shape = shape
                     .rect([0.0, 0.0, w / 3.0, h], Color::srgb_u8(0x00, 0x55, 0xa4))
                     .rect([w / 3.0, 0.0, w / 3.0, h], white)
-                    .rect([w * 2.0 / 3.0, 0.0, w / 3.0, h], Color::srgb_u8(0xef, 0x41, 0x35));
+                    .rect(
+                        [w * 2.0 / 3.0, 0.0, w / 3.0, h],
+                        Color::srgb_u8(0xef, 0x41, 0x35),
+                    );
             }
             "KR" => {
                 let red = Color::srgb_u8(0xcd, 0x2e, 0x3a);
@@ -268,7 +301,11 @@ fn country_display_name(code: &str, raw_cat: &str, ui_locale: UiLocale) -> Strin
         "EU" => "Europe",
         _ => "",
     };
-    if !label.is_empty() && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case(code.trim()) || trimmed.eq_ignore_ascii_case("uk")) {
+    if !label.is_empty()
+        && (trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case(code.trim())
+            || trimmed.eq_ignore_ascii_case("uk"))
+    {
         label.to_string()
     } else if trimmed.starts_with("National — ") || trimmed.starts_with("National - ") {
         if !label.is_empty() {
@@ -282,37 +319,34 @@ fn country_display_name(code: &str, raw_cat: &str, ui_locale: UiLocale) -> Strin
 }
 
 pub(crate) fn is_life_block(block: &NewsBlock) -> bool {
-    if block
+    if let Some(kind) = block
         .kind
         .as_deref()
-        .is_some_and(|k| k.trim().eq_ignore_ascii_case("life"))
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
     {
-        return true;
+        return kind.eq_ignore_ascii_case("life");
     }
     let trimmed = block.category.trim();
-    let is_sep = |c: char| {
-        c.is_whitespace() || matches!(c, '·' | '•' | '—' | '–' | ':' | '：' | '-' | '|' | '/')
-    };
-    if trimmed.len() >= 4
+    let is_sep = |c: char| matches!(c, '·' | '•' | '—' | '–' | ':' | '：' | '-' | '|' | '/');
+    let rest = if trimmed.len() >= 4
         && trimmed.is_char_boundary(4)
         && trimmed[..4].eq_ignore_ascii_case("life")
     {
-        let rest = &trimmed[4..];
-        return rest.is_empty() || rest.starts_with(is_sep);
-    }
-    if let Some(rest) = trimmed.strip_prefix("本地生活") {
-        return rest.is_empty() || rest.starts_with(is_sep);
-    }
-    false
+        Some(&trimmed[4..])
+    } else {
+        trimmed.strip_prefix("本地生活")
+    };
+    let Some(rest) = rest else {
+        return false;
+    };
+    let rest_trimmed = rest.trim_start();
+    rest_trimmed.is_empty() || rest_trimmed.starts_with(is_sep)
 }
 
-/// Renders a crisp vector location-pin icon (`14×14pt`) for local `Life` news blocks
-/// in both Soft (smooth teardrop pin) and Pixel (stepped pixel-grid pin) themes.
-pub(crate) fn render_life_icon(theme: &Theme) -> El {
-    let pin_color = theme.tint_ink(theme.accent);
-    let hole_color = theme.surface_elevated;
-    let is_pixel = theme.is_pixel();
-
+/// Renders a crisp vector location-pin icon (`14×14pt`) with explicit foreground/hole colors
+/// so both unselected headers/pills and selected accent filter pills keep crisp contrast.
+pub(crate) fn render_life_icon_on(pin_color: Color, hole_color: Color, is_pixel: bool) -> El {
     let canvas = canvas_with(move |[w, h], _| {
         if w <= 1.0 || h <= 1.0 {
             return Shape::new();
@@ -358,6 +392,16 @@ pub(crate) fn render_life_icon(theme: &Theme) -> El {
         .shrink_by(0.0)
         .size(14.0, 14.0)
         .child(canvas)
+}
+
+/// Renders a crisp vector location-pin icon (`14×14pt`) for local `Life` news blocks
+/// in both Soft (smooth teardrop pin) and Pixel (stepped pixel-grid pin) themes.
+pub(crate) fn render_life_icon(theme: &Theme) -> El {
+    render_life_icon_on(
+        theme.tint_ink(theme.accent),
+        theme.surface_elevated,
+        theme.is_pixel(),
+    )
 }
 
 fn render_category_header(block: &NewsBlock, theme: &Theme, ui_locale: UiLocale) -> El {
@@ -461,15 +505,9 @@ pub(crate) fn render_news_blocks<S: 'static>(
             } else {
                 block.category.clone()
             };
-            let mut pill = FilterPill::new(
-                &filter_key,
-                &pill_label,
-                is_sel,
-                theme,
-                ui_locale,
-            )
-            .count(block.stories.len())
-            .reduced_motion(reduced_motion);
+            let mut pill = FilterPill::new(&filter_key, &pill_label, is_sel, theme, ui_locale)
+                .count(block.stories.len())
+                .reduced_motion(reduced_motion);
             if let Some(code) = block
                 .country_code
                 .as_deref()
@@ -478,7 +516,12 @@ pub(crate) fn render_news_blocks<S: 'static>(
             {
                 pill = pill.leading(render_country_flag(code, theme));
             } else if is_life_block(block) {
-                pill = pill.leading(render_life_icon(theme));
+                let icon = if is_sel {
+                    render_life_icon_on(theme.key_ink, theme.key, theme.is_pixel())
+                } else {
+                    render_life_icon(theme)
+                };
+                pill = pill.leading(icon);
             }
             pills = pills.child(pill.build(move |s: &mut S| {
                 let st = l_cat(s);
@@ -915,11 +958,19 @@ mod tests {
         assert!(is_life_block(&stub_block("Local", Some("life"))));
         assert!(is_life_block(&stub_block("Life", None)));
         assert!(is_life_block(&stub_block("Life · London", None)));
+        assert!(is_life_block(&stub_block("Life：London", None)));
         assert!(is_life_block(&stub_block("life - Seattle", None)));
         assert!(is_life_block(&stub_block("本地生活", None)));
         assert!(is_life_block(&stub_block("本地生活 · 上海", None)));
+        assert!(is_life_block(&stub_block("本地生活：上海", None)));
+        // Explicit non-life kind is authoritative even if category starts with "Life".
+        assert!(!is_life_block(&stub_block("Life Sciences", Some("world"))));
+        assert!(!is_life_block(&stub_block("Life", Some("world"))));
+        // Bare whitespace without a separator (e.g. "Life Sciences") does not match.
+        assert!(!is_life_block(&stub_block("Life Sciences", None)));
         assert!(!is_life_block(&stub_block("Lifestyle", None)));
         assert!(!is_life_block(&stub_block("Lifeline", None)));
+        assert!(!is_life_block(&stub_block("本地生活指南", None)));
         assert!(!is_life_block(&stub_block("World", Some("world"))));
         assert!(!is_life_block(&stub_block("AI", Some("ai"))));
     }
@@ -940,5 +991,7 @@ mod tests {
         );
         let _soft_el = render_life_icon(&soft);
         let _pixel_el = render_life_icon(&pixel);
+        let _selected_soft = render_life_icon_on(soft.key_ink, soft.key, false);
+        let _selected_pixel = render_life_icon_on(pixel.key_ink, pixel.key, true);
     }
 }

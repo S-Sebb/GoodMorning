@@ -58,16 +58,201 @@ class NewsLifeSourcingTests(unittest.TestCase):
             ),
             "",
         )
-        # Private / loopback / credential / non-http targets are rejected.
+        # Private / loopback / shorthand IPv4 / credential / non-http / raw Bing URLs are rejected.
         for bad in (
             "http://www.bing.com/news/apiclick.aspx?url=http%3A%2F%2F127.0.0.1%2Fsecret",
             "http://www.bing.com/news/apiclick.aspx?url=http%3A%2F%2F169.254.169.254%2Flatest",
             "http://www.bing.com/news/apiclick.aspx?url=file%3A%2F%2F%2Fetc%2Fpasswd",
+            "http://127.1/secret",
+            "http://2130706433/secret",
+            "http://0x7f000001/secret",
+            "https://example.org:99999/badport",
+            "https://www.bing.com/news/search?q=London",
+            "https://www.bing.com/ck/a?u=opaque",
             "https://user:pass@example.org/story",
             "http://localhost/admin",
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(news_life.decode_redirect_url(bad), "")
+
+    def test_alias_scoping_admin1_queries_multi_city_feeds_and_wrong_place_patterns(
+        self,
+    ):
+        # Homonyms must NOT inherit foreign transit/airport aliases.
+        for city_str, region, forbidden in (
+            ("London, Ontario, CA", "global", ("tfl", "overground", "heathrow")),
+            ("Birmingham, Alabama, US", "global", ("west midlands",)),
+            (
+                "Manchester, New Hampshire, US",
+                "global",
+                ("metrolink", "greater manchester"),
+            ),
+            ("Melbourne, Florida, US", "global", ("ptv", "yarra trams")),
+            ("Sydney, Nova Scotia, CA", "global", ("transport for nsw",)),
+        ):
+            with self.subTest(city=city_str):
+                loc = news_life.resolve_location(city_str, region, offline=True)
+                terms = {t.casefold() for t in news_life.location_terms(loc)}
+                for bad_alias in forbidden:
+                    self.assertNotIn(bad_alias, terms)
+
+        # Bare generic words "subway" / "metro" are excluded from NY / Washington aliases.
+        ny = news_life.resolve_location(
+            "New York, New York, US", "global", offline=True
+        )
+        self.assertNotIn("subway", {t.casefold() for t in news_life.location_terms(ny)})
+        dc = news_life.resolve_location(
+            "Washington, District of Columbia, US", "global", offline=True
+        )
+        self.assertNotIn("metro", {t.casefold() for t in news_life.location_terms(dc)})
+
+        # Chinese-script Shanghai gets Shanghai aliases too.
+        sh_zh = news_life.resolve_location("上海, CN", "mainland-china", offline=True)
+        sh_terms = set(news_life.location_terms(sh_zh))
+        self.assertIn("申城", sh_terms)
+        self.assertIn("浦东", sh_terms)
+        self.assertIn("虹桥", sh_terms)
+
+        # Ambiguous US cities include admin1 in Bing queries and reject each other's state.
+        sp_il = news_life.resolve_location(
+            "Springfield, Illinois, US", "global", offline=True
+        )
+        sp_mo = news_life.resolve_location(
+            "Springfield, Missouri, US", "global", offline=True
+        )
+        il_urls = [f["url"] for f in news_life.build_life_feeds(sp_il)]
+        mo_urls = [f["url"] for f in news_life.build_life_feeds(sp_mo)]
+        self.assertNotEqual(il_urls, mo_urls)
+        self.assertTrue(all("Illinois" in u for u in il_urls))
+        self.assertTrue(all("Missouri" in u for u in mo_urls))
+        self.assertTrue(
+            news_life._wrong_place_pattern(sp_il).search("Springfield, MO traffic")
+        )
+        self.assertFalse(
+            news_life._wrong_place_pattern(sp_il).search("Springfield, IL traffic")
+        )
+        self.assertTrue(
+            news_life._wrong_place_pattern(sp_mo).search("Springfield, Illinois storm")
+        )
+
+        # Multi-city regional feed (CBC BC) applies locality filtering for Vancouver & Victoria.
+        for city_str in (
+            "Vancouver, British Columbia, CA",
+            "Victoria, British Columbia, CA",
+        ):
+            loc = news_life.resolve_location(city_str, "global", offline=True)
+            cbc = next(
+                f for f in news_life.build_life_feeds(loc) if f["name"] == "CBC BC"
+            )
+            self.assertTrue(cbc["location_terms"])
+
+        # Non-London UK wrong-place regex is case-insensitive and covers NH/CT/NJ/ME/VT/RI/DE/WV.
+        man_uk = news_life.resolve_location(
+            "Manchester, England, GB", "global", offline=True
+        )
+        man_re = news_life._wrong_place_pattern(man_uk)
+        for state in ("nh", "CT", "nj", "ME", "vt", "RI", "de", "WV"):
+            with self.subTest(state=state):
+                self.assertTrue(man_re.search(f"manchester, {state} road closure"))
+
+    def test_chinese_pinyin_homonyms_resolve_by_province_and_coordinates(self):
+        cases = [
+            ("Suzhou, Anhui, CN", "宿州"),
+            ("Suzhou, Jiangsu, CN", "苏州"),
+            ("Taizhou, Jiangsu, CN", "泰州"),
+            ("Taizhou, Zhejiang, CN", "台州"),
+            ("Fuzhou, Fujian, CN", "福州"),
+            ("Fuzhou, Jiangxi, CN", "抚州"),
+        ]
+        for city_str, expected_zh in cases:
+            with self.subTest(city=city_str):
+                loc = news_life.resolve_location(
+                    city_str, "mainland-china", offline=True
+                )
+                self.assertEqual(loc["zh_city"], expected_zh)
+
+        # Online lookup prefers coordinate / admin1 match over the first CN hit.
+        fake_response = {
+            "results": [
+                {
+                    "name": "苏州市",
+                    "admin1": "江苏",
+                    "country_code": "CN",
+                    "latitude": 31.30,
+                    "longitude": 120.60,
+                },
+                {
+                    "name": "宿州市",
+                    "admin1": "安徽",
+                    "country_code": "CN",
+                    "latitude": 33.64,
+                    "longitude": 116.98,
+                },
+            ]
+        }
+        with patch.object(
+            news_life.weather, "http_get_json", return_value=fake_response
+        ):
+            self.assertEqual(
+                news_life._lookup_china_zh_name(
+                    "Suzhou", admin1="Anhui", latitude=33.63, longitude=116.97
+                ),
+                "宿州",
+            )
+            self.assertEqual(
+                news_life._lookup_china_zh_name("Suzhou", admin1="Anhui"),
+                "宿州",
+            )
+            self.assertEqual(
+                news_life._lookup_china_zh_name("Suzhou", admin1="Jiangsu"),
+                "苏州",
+            )
+
+    def test_resolve_location_does_not_cache_transient_failures_and_validates_cache(
+        self,
+    ):
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            attempts = []
+
+            def flaky_geo(city, timeout=8):
+                attempts.append(city)
+                if len(attempts) == 1:
+                    raise RuntimeError("transient network error")
+                return {
+                    "latitude": 47.6062,
+                    "longitude": -122.3321,
+                    "city": "Seattle",
+                    "country": "US",
+                    "admin1": "Washington",
+                }
+
+            first = news_life.resolve_location(
+                "Seattle, Washington, US", "global", cache_dir=tmp, geocode_fn=flaky_geo
+            )
+            self.assertEqual(first["city"], "Seattle")
+            # Failed first call must NOT poison the cache — second call must retry.
+            second = news_life.resolve_location(
+                "Seattle, Washington, US", "global", cache_dir=tmp, geocode_fn=flaky_geo
+            )
+            self.assertEqual(second["country"], "US")
+            self.assertEqual(len(attempts), 2)
+            # Third call now hits the valid disk cache.
+            third = news_life.resolve_location(
+                "Seattle, Washington, US", "global", cache_dir=tmp, geocode_fn=flaky_geo
+            )
+            self.assertEqual(third, second)
+            self.assertEqual(len(attempts), 2)
+
+            # Corrupt/symlinked cache entries are safely ignored.
+            cache_dir = Path(tmp) / "life_geocode"
+            bad_file = cache_dir / "bad.json"
+            bad_file.write_text(
+                json.dumps({"v": 1, "fetched_at": 9999999999.0, "data": {"city": 123}})
+            )
+            self.assertIsNone(news_life._read_geo_cache(bad_file))
+            sym = cache_dir / "link.json"
+            sym.symlink_to(bad_file)
+            self.assertIsNone(news_life._read_geo_cache(sym))
 
     def test_resolve_location_caches_geocode_and_falls_back_gracefully_on_error(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
@@ -200,13 +385,33 @@ class NewsLifeSourcingTests(unittest.TestCase):
         self.assertEqual(items[0]["publisher"], "Evening Standard")
         self.assertEqual(items[0]["image"], "https://img.example.org/tube.jpg")
 
-        # Unsafe DOCTYPE / ENTITY XML is rejected.
+        # Unsafe DOCTYPE / ENTITY XML is rejected anywhere in the document (including past 4 KiB).
         xxe = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "bad">]><rss><channel/></rss>'
         with self.assertRaises(ValueError):
             news_life.fetch_life_rss(
                 "https://www.bing.com/news/search?q=London&format=rss",
                 8,
                 lambda url, timeout: xxe,
+            )
+        late_xxe = (
+            b'<?xml version="1.0"?>'
+            + b"<!-- "
+            + (b"x" * 5000)
+            + b' --><!ENTITY late "bad"><rss><channel/></rss>'
+        )
+        with self.assertRaises(ValueError):
+            news_life.fetch_life_rss(
+                "https://www.bing.com/news/search?q=London&format=rss",
+                8,
+                lambda url, timeout: late_xxe,
+            )
+        # Atom <feed> root is rejected because fetch_life_rss only parses RSS <item>.
+        atom = b'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Hi</title></entry></feed>'
+        with self.assertRaises(ValueError):
+            news_life.fetch_life_rss(
+                "https://example.org/atom.xml",
+                8,
+                lambda url, timeout: atom,
             )
         # Non-HTTPS feed URL is rejected.
         with self.assertRaises(ValueError):
@@ -223,6 +428,8 @@ class NewsLifeRankingAndQuietDayTests(unittest.TestCase):
             "New Year's Eve road and station closures in London",
             "Met Office issues severe snow and ice warning for London",
             "Power outage leaves 12,000 Seattle homes without electricity",
+            "London road closures for World Cup final",
+            "London road closures for concert",
             "上海地铁发布重要运营信息：今晚部分站点封站跳停",
             "上海发布重要天气提示！寒潮来袭气温骤降",
             "Borough council approves rent and energy bill support scheme",
@@ -236,6 +443,10 @@ class NewsLifeRankingAndQuietDayTests(unittest.TestCase):
         noise_titles = [
             "London stars recognised in New Year Honours list",
             "London's Cubans fear for families after US strikes",
+            "London striker scores twice",
+            "London football team trains ahead of final",
+            "Man stabbed at London bus station",
+            "Arsenal defeats Chelsea 2-1",
             "Seattle Seahawks add receiver to practice squad",
             "Man in court over murder of his mother in Dulwich",
             "Orange cat surprises gray tabby in Shanghai",
@@ -282,6 +493,32 @@ class NewsLifeRankingAndQuietDayTests(unittest.TestCase):
         )
         life_selected = [s for s in selected if s["section"] == "life"]
         self.assertEqual([s["title"] for s in life_selected], [unique_life["title"]])
+
+        # Backfill ordering: a shared URL promoted into national via QUIET_DAY_FLOOR must NOT also appear in life.
+        backfill_url = "https://www.bbc.co.uk/news/articles/c99999"
+        quiet_national = {
+            "title": "Overground line weekend closures planned for London",
+            "section": "national",
+            "date": str(DAY),
+            "published": f"{DAY}T10:00:00+00:00",
+            "source": "BBC UK",
+            "url": backfill_url + "?at_medium=RSS&at_campaign=rss",
+            "lean": "center",
+            "priority": 1,
+        }
+        same_as_life = life_item(
+            "Overground line weekend closures planned for London",
+            hour=10,
+            url=backfill_url,
+        )
+        backfill_selected = news.select_stories(
+            news.group_stories([quiet_national, same_as_life]), 4
+        )
+        self.assertEqual([s["section"] for s in backfill_selected], ["national"])
+        self.assertEqual(
+            news.canonical_url(backfill_url + "?at_medium=RSS&at_campaign=rss"),
+            backfill_url,
+        )
 
     def test_collect_and_report_view_with_city_and_quiet_day(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
@@ -368,9 +605,63 @@ class NewsLifeRankingAndQuietDayTests(unittest.TestCase):
             )["sections"]
             self.assertNotIn("life", no_city_view)
 
-            # --sections supports "life" explicitly.
+            # --sections supports "life" explicitly, exits 0 on quiet day, and omits empty Life heading in Markdown.
             self.assertEqual(news.parse_sections("life"), ("life",))
             self.assertEqual(news.parse_sections("major,life"), ("major", "life"))
+            md = news.to_markdown(
+                [],
+                DAY,
+                DAY,
+                4,
+                [],
+                country=None,
+                sections=("life",),
+                city="Hallstatt, Upper Austria, AT",
+            )
+            self.assertNotIn("### Life news", md)
+            import contextlib
+            import io
+
+            with (
+                patch.object(news, "load_sources", return_value=cfg),
+                patch.object(
+                    news_life,
+                    "resolve_location",
+                    return_value={
+                        "raw": "Hallstatt, Upper Austria, AT",
+                        "city": "Hallstatt",
+                        "zh_city": "",
+                        "admin1": "Upper Austria",
+                        "country": "AT",
+                        "region": "global",
+                        "is_china": False,
+                    },
+                ),
+                patch.object(news_life, "build_life_feeds", return_value=fake_feeds),
+                patch.object(news_life, "fetch_life_rss", return_value=[]),
+                contextlib.redirect_stdout(io.StringIO()) as quiet_out,
+                contextlib.redirect_stderr(io.StringIO()) as quiet_err,
+            ):
+                exit_code = news.main(
+                    [
+                        "--latest",
+                        "--city",
+                        "Hallstatt, Upper Austria, AT",
+                        "--region",
+                        "global",
+                        "--sections",
+                        "life",
+                        "--no-cache",
+                        "--format",
+                        "json",
+                        "--view",
+                        "sections",
+                    ]
+                )
+            self.assertEqual(exit_code, 0, quiet_err.getvalue())
+            self.assertEqual(
+                json.loads(quiet_out.getvalue())["sections"]["life"]["selected"], []
+            )
 
 
 class BriefingJobAndUiLifeTests(unittest.TestCase):
@@ -380,20 +671,27 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
         for label in (
             "Life",
             "Life · London",
+            "Life：London",
             "Life - Seattle",
             "本地生活",
             "本地生活 · 上海",
+            "本地生活：上海",
         ):
             with self.subTest(label=label):
                 self.assertEqual(layout.category_icon(label), pin)
                 self.assertTrue(layout.is_life_category(label))
-        # Lifestyle must NOT false-match Life.
-        self.assertFalse(layout.is_life_category("Lifestyle"))
-        self.assertEqual(layout.category_icon("Lifestyle"), globe)
+        # Lifestyle, Life Sciences, and 本地生活指南 must NOT false-match Life.
+        for non_life in ("Lifestyle", "Life Sciences", "本地生活指南"):
+            with self.subTest(non_life=non_life):
+                self.assertFalse(layout.is_life_category(non_life))
+                self.assertEqual(layout.category_icon(non_life), globe)
 
         story = [["Headline", "Summary.", [["BBC", "https://example.org/s"]]]]
         self.assertEqual(
             ui_json._news_block(["news", "Life · London", story], {})["kind"], "life"
+        )
+        self.assertEqual(
+            ui_json._news_block(["news", "Life：London", story], {})["kind"], "life"
         )
         self.assertEqual(
             ui_json._news_block(["news", "本地生活 · 上海", story], {})["kind"], "life"
@@ -407,6 +705,9 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
         )
         self.assertEqual(
             ui_json._news_block(["news", "Lifestyle", story], {})["kind"], "world"
+        )
+        self.assertEqual(
+            ui_json._news_block(["news", "Life Sciences", story], {})["kind"], "world"
         )
         # Document validation accepts 3-element Life news blocks unchanged.
         native.block(["news", "Life · London", story], "news")
@@ -596,6 +897,117 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
                     zh_life_without_world,
                 ),
                 ["major"],
+            )
+
+            # Cross-country fresh_news dedup: a URL selected in country #2 (CN) is removed from life and refilled from eligible more.
+            multi_results = [
+                {
+                    "command": "news1",
+                    "exit": 0,
+                    "output": {
+                        "sections": {
+                            "ai": {
+                                "selected": [
+                                    {
+                                        "title": "A",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "S",
+                                                "url": "https://example.org/a",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "more": [],
+                            },
+                            "major": {
+                                "selected": [
+                                    {
+                                        "title": "W",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "S",
+                                                "url": "https://example.org/w",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "more": [],
+                            },
+                            "national": {
+                                "selected": [
+                                    {
+                                        "title": "GB1",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "S",
+                                                "url": "https://example.org/gb1",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "more": [],
+                            },
+                            "life": {
+                                "selected": [
+                                    {
+                                        "title": "Shared CN",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "BBC",
+                                                "url": "https://www.bbc.co.uk/news/articles/shared",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "more": [
+                                    {
+                                        "title": "Local Refill",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "Local",
+                                                "url": "https://example.org/local-refill",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                        }
+                    },
+                },
+                {
+                    "command": "news2",
+                    "exit": 0,
+                    "output": {
+                        "sections": {
+                            "national": {
+                                "selected": [
+                                    {
+                                        "title": "Shared CN",
+                                        "eligible": True,
+                                        "links": [
+                                            {
+                                                "source": "BBC",
+                                                "url": "https://www.bbc.co.uk/news/articles/shared?at_medium=RSS",
+                                            }
+                                        ],
+                                    }
+                                ],
+                                "more": [],
+                            }
+                        }
+                    },
+                },
+            ]
+            job_mod.fresh_news(runtime, identifier, job, context, multi_results)
+            life_after = multi_results[0]["output"]["sections"]["life"]
+            self.assertEqual(
+                [s["title"] for s in life_after["selected"]], ["Local Refill"]
             )
 
     def test_briefing_guides_mention_life_and_quiet_day_omission(self):

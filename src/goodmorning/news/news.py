@@ -407,8 +407,8 @@ def canonical_url(url):
         for part in parts.query.split("&")
         if part
         and not (
-            (key := part.split("=", 1)[0].lower()).startswith("utm_")
-            or key in ("fbclid", "gclid")
+            (key := part.split("=", 1)[0].lower()).startswith(("utm_", "at_"))
+            or key in ("fbclid", "gclid", "ocid")
         )
     )
     return urllib.parse.urlunsplit(
@@ -831,51 +831,37 @@ def select_stories(stories, max_items):
     selected, counts, outlet_counts = [], {}, {}
     ordered = rank_stories(stories)
     deferred = []
-    # Select non-life sections first so life can deduplicate against selected major/national/ai URLs.
+    # Pass 1: select eligible non-life stories.
     selected_non_life_urls = set()
-    for is_life_pass in (False, True):
-        for story in ordered:
-            if (story["section"] == "life") != is_life_pass:
-                continue
-            if story.get("ranking", {}).get("eligible") is False:
-                continue
-            if is_life_pass and any(
-                news_life.dedupe_url(src["url"]) in selected_non_life_urls
-                for src in story["sources"]
-            ):
-                continue
-            key = (period(story), story["section"])
-            if counts.get(key, 0) >= max_items:
-                continue
-            domain = domain_of(story["sources"][0]["url"])
-            outlet_key = (*key, domain)
-            if story["outlets"] == 1 and outlet_counts.get(outlet_key, 0) >= 2:
-                deferred.append(story)
-                continue
+    for story in ordered:
+        if story["section"] == "life":
+            continue
+        if story.get("ranking", {}).get("eligible") is False:
+            continue
+        key = (period(story), story["section"])
+        if counts.get(key, 0) >= max_items:
+            continue
+        domain = domain_of(story["sources"][0]["url"])
+        outlet_key = (*key, domain)
+        if story["outlets"] == 1 and outlet_counts.get(outlet_key, 0) >= 2:
+            deferred.append(story)
+            continue
+        selected.append(story)
+        counts[key] = counts.get(key, 0) + 1
+        outlet_counts[outlet_key] = outlet_counts.get(outlet_key, 0) + 1
+        selected_non_life_urls.update(
+            news_life.dedupe_url(src["url"]) for src in story["sources"]
+        )
+    for story in deferred:
+        key = period(story), story["section"]
+        if counts.get(key, 0) < max_items:
             selected.append(story)
             counts[key] = counts.get(key, 0) + 1
-            outlet_counts[outlet_key] = outlet_counts.get(outlet_key, 0) + 1
-            if not is_life_pass:
-                selected_non_life_urls.update(
-                    news_life.dedupe_url(src["url"]) for src in story["sources"]
-                )
-        for story in [s for s in deferred if (s["section"] == "life") == is_life_pass]:
-            if is_life_pass and any(
-                news_life.dedupe_url(src["url"]) in selected_non_life_urls
-                for src in story["sources"]
-            ):
-                continue
-            key = period(story), story["section"]
-            if counts.get(key, 0) < max_items:
-                selected.append(story)
-                counts[key] = counts.get(key, 0) + 1
-                if not is_life_pass:
-                    selected_non_life_urls.update(
-                        news_life.dedupe_url(src["url"]) for src in story["sources"]
-                    )
-    # A quiet day must not silently empty a section or leave it at 1 item:
-    # keep its strongest relevant straight-news stories (score >= 0), excluding
-    # isolated incidents, entertainment, and promos.
+            selected_non_life_urls.update(
+                news_life.dedupe_url(src["url"]) for src in story["sources"]
+            )
+    # Pass 2: quiet-day floor backfill for non-life sections BEFORE selecting life,
+    # so backfilled non-life URLs are also excluded from life.
     # Life is excluded so quiet days in smaller cities cleanly yield 0 stories instead of filler.
     quiet_excluded = {
         "isolated_incident_or_human_interest",
@@ -898,6 +884,42 @@ def select_stories(stories, max_items):
             and not quiet_excluded.intersection(ranking["reasons"])
         ):
             ranking["reasons"] = ranking["reasons"] + ["best_available_on_quiet_day"]
+            selected.append(story)
+            counts[key] = counts.get(key, 0) + 1
+            selected_non_life_urls.update(
+                news_life.dedupe_url(src["url"]) for src in story["sources"]
+            )
+    # Pass 3: select eligible life stories, excluding any URL already selected in non-life sections.
+    life_deferred = []
+    for story in ordered:
+        if story["section"] != "life":
+            continue
+        if story.get("ranking", {}).get("eligible") is False:
+            continue
+        if any(
+            news_life.dedupe_url(src["url"]) in selected_non_life_urls
+            for src in story["sources"]
+        ):
+            continue
+        key = (period(story), story["section"])
+        if counts.get(key, 0) >= max_items:
+            continue
+        domain = domain_of(story["sources"][0]["url"])
+        outlet_key = (*key, domain)
+        if story["outlets"] == 1 and outlet_counts.get(outlet_key, 0) >= 2:
+            life_deferred.append(story)
+            continue
+        selected.append(story)
+        counts[key] = counts.get(key, 0) + 1
+        outlet_counts[outlet_key] = outlet_counts.get(outlet_key, 0) + 1
+    for story in life_deferred:
+        if any(
+            news_life.dedupe_url(src["url"]) in selected_non_life_urls
+            for src in story["sources"]
+        ):
+            continue
+        key = period(story), story["section"]
+        if counts.get(key, 0) < max_items:
             selected.append(story)
             counts[key] = counts.get(key, 0) + 1
     positions = {id(story): index for index, story in enumerate(ordered)}
@@ -1218,16 +1240,14 @@ def to_markdown(
             else available
         )
         for section, heading in active:
-            lines.append(f"### {heading}")
             group = [s for s in stories if s["date"] == ds and s["section"] == section][
                 :max_items
             ]
+            if section == "life" and not group:
+                continue
+            lines.append(f"### {heading}")
             if not group:
-                lines.append(
-                    "(no resident-impacting local items collected)"
-                    if section == "life"
-                    else "(no dated items collected; coverage may be incomplete)"
-                )
+                lines.append("(no dated items collected; coverage may be incomplete)")
             for story in group:
                 lines.append(story_line_md(story, max_links))
         lines.append("")
@@ -1365,6 +1385,11 @@ def run(argv=None):
             end="",
         )
     if not result["stories"]:
+        if requested_sections == ("life",) and not any(
+            status.get("status") == "unavailable"
+            for status in result.get("source_status", ())
+        ):
+            return 0
         print("error: no dated news available; coverage is incomplete", file=sys.stderr)
         return 1
     return 0
@@ -1448,6 +1473,7 @@ def collect(args, since, until, timezone, cfg, country, today):
     want_life = "life" in active_sections and bool(city)
     excluded_urls = load_exclude_urls(getattr(args, "exclude_urls_file", None))
     life_feeds = []
+    life_region = region
     if want_life and args.provider in ("all", "rss"):
         location = news_life.resolve_location(
             city,
@@ -1457,6 +1483,7 @@ def collect(args, since, until, timezone, cfg, country, today):
             offline=args.offline,
             refresh=args.refresh,
         )
+        life_region = location["region"]
         life_feeds = news_life.build_life_feeds(location)
     domain_lean = cfg.get("domain_lean", {})
     items, failures, source_status = [], [], []
@@ -1604,7 +1631,7 @@ def collect(args, since, until, timezone, cfg, country, today):
                     item["source"] = domain
                     item["lean"] = domain_lean.get(domain, "unrated")
             warning = None
-            if raw and not dated:
+            if raw and not dated and section != "life":
                 warning = f"{label}: no recent dated {section} items"
             status = {
                 "source": label,
@@ -1653,7 +1680,8 @@ def collect(args, since, until, timezone, cfg, country, today):
                     [
                         i
                         for i in items
-                        if i["via"] == "rss" and i["section"] not in ("national", "life")
+                        if i["via"] == "rss"
+                        and i["section"] not in ("national", "life")
                     ],
                     world_scope,
                 )
@@ -1667,7 +1695,7 @@ def collect(args, since, until, timezone, cfg, country, today):
                 )
                 scopes.append(national_scope)
             if want_life:
-                life_scope = news_life.life_scope(city, region)
+                life_scope = news_life.life_scope(city, life_region)
                 cache.archive([i for i in items if i["section"] == "life"], life_scope)
                 scopes.append(life_scope)
             if provider == "all" and want_ai:
@@ -1737,7 +1765,9 @@ def collect(args, since, until, timezone, cfg, country, today):
         failures.extend(sorted(set(fetcher.warnings)))
         if args.offline:
             failures.append("offline: saved headlines only; no live coverage check")
-        coverage = coverage_for(stories, since, until, country, requested_sections, city)
+        coverage = coverage_for(
+            stories, since, until, country, requested_sections, city
+        )
         result = {
             "since": since.isoformat(),
             "until": until.isoformat(),

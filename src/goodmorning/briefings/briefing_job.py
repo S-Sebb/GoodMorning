@@ -1065,7 +1065,9 @@ def shown_news(runtime, date):
 
 def fresh_news(runtime, identifier, job, context, results):
     """Drop stories the previous morning showed, backfill selected up to DEFAULT_MAX_ITEMS
-    from remaining eligible candidates, then record the categories left with picks for news_gaps."""
+    from remaining eligible candidates, deduplicate life against all countries' selected
+    stories, then record the categories left with picks for news_gaps."""
+    from goodmorning.news import news_life
     from goodmorning.news.news import DEFAULT_MAX_ITEMS, canonical_url
 
     shown, filled = shown_news(runtime, job["date"]), set()
@@ -1096,6 +1098,43 @@ def fresh_news(runtime, identifier, job, context, results):
                 value["more"] = remaining
             if value["selected"] and name != "life":
                 filled.add(country if name == "national" else name)
+
+    # Reconcile life against ALL countries' selected stories (including countries 2..N).
+    non_life_selected = {
+        news_life.dedupe_url(link["url"])
+        for result in results
+        if result["exit"] == 0 and isinstance(result["output"], dict)
+        for name, value in (result["output"].get("sections") or {}).items()
+        if name != "life"
+        for story in value.get("selected", ())
+        for link in story.get("links", ())
+    }
+    if non_life_selected:
+        for result in results:
+            if result["exit"] != 0 or not isinstance(result["output"], dict):
+                continue
+            life = (result["output"].get("sections") or {}).get("life")
+            if not isinstance(life, dict):
+                continue
+            for key in ("selected", "more"):
+                life[key] = [
+                    story
+                    for story in life.get(key, ())
+                    if not non_life_selected
+                    & {news_life.dedupe_url(link["url"]) for link in story["links"]}
+                ]
+            if len(life["selected"]) < DEFAULT_MAX_ITEMS and life["more"]:
+                remaining = []
+                for story in life["more"]:
+                    if (
+                        len(life["selected"]) < DEFAULT_MAX_ITEMS
+                        and story.get("eligible") is True
+                    ):
+                        life["selected"].append(story)
+                    else:
+                        remaining.append(story)
+                life["more"] = remaining
+
     atomic_text(news_path(runtime, identifier), json.dumps(sorted(filled)))
 
 
