@@ -84,15 +84,18 @@ pub fn classify_queue_poll(chat_id: &str, queue_resp: &QueueStatusResponse) -> Q
 /// Outcome of inspecting `GET /api/queue` after `GET /api/chats/<id>` succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailQueueOutcome {
-    /// No queued turn or reply found (or non-terminal queue error ignored).
+    /// No queued turn or reply found.
     None,
     /// A queued form/permission reply (`work == "reply"`) is awaiting dispatch.
     QueuedReply { position: u32, depth: u32 },
     /// A queued chat follow-up (`work == "chat" | "reply"`) is awaiting dispatch on an `Idle` chat.
     QueuedChat { position: u32, depth: u32 },
-    /// Queue was empty while `active == Some(true)` on an `Idle` reselection: re-fetch chat detail
-    /// once in case `GET /api/queue`'s `pump_queue()` just dispatched it.
+    /// Queue was empty while `active == Some(true)` on an `Idle` reselection or `reservation_required == false`
+    /// waiting turn: re-fetch chat detail once in case `GET /api/queue`'s `pump_queue()` just dispatched it.
     RecheckDetailForPumpRace,
+    /// Transient `GET /api/queue` failure during reload/reselection queue recovery: preserve recovery
+    /// intent and retry with bounded backoff.
+    RetryQueueCheckLater,
     /// Auth or maintenance error returned by `GET /api/queue`; must stop polling and propagate.
     TerminalError,
 }
@@ -103,8 +106,7 @@ pub fn should_check_queue_after_detail(
     state: &ChatRunState,
     check_queue_on_idle: bool,
 ) -> bool {
-    reservation_required == Some(false)
-        || (check_queue_on_idle && *state == ChatRunState::Idle)
+    reservation_required == Some(false) || (check_queue_on_idle && *state == ChatRunState::Idle)
 }
 
 /// Classifies a follow-up `GET /api/queue` response after a successful `GET /api/chats/<id>`.
@@ -121,6 +123,8 @@ pub fn classify_detail_queue_check(
                 queued_reply_for_detail(reservation_required, chat_id, Some(q))
             {
                 DetailQueueOutcome::QueuedReply { position, depth }
+            } else if reservation_required == Some(false) && q.active == Some(true) {
+                DetailQueueOutcome::RecheckDetailForPumpRace
             } else if check_queue_on_idle && *state == ChatRunState::Idle {
                 if let Some(entry) = q.find_chat_entry(chat_id) {
                     DetailQueueOutcome::QueuedChat {
@@ -137,6 +141,10 @@ pub fn classify_detail_queue_check(
             }
         }
         Err(q_err) if is_auth_or_maintenance_error(q_err) => DetailQueueOutcome::TerminalError,
+        Err(q_err) if q_err.is_not_found() => DetailQueueOutcome::None,
+        Err(_) if check_queue_on_idle || reservation_required == Some(false) => {
+            DetailQueueOutcome::RetryQueueCheckLater
+        }
         Err(_) => DetailQueueOutcome::None,
     }
 }
@@ -437,13 +445,7 @@ mod tests {
 
         let q_chat = queue_with(vec![item("chat", 2, Some("c1"))], 4, Some(true));
         assert_eq!(
-            classify_detail_queue_check(
-                "c1",
-                None,
-                &ChatRunState::Idle,
-                true,
-                &Ok(q_chat.clone())
-            ),
+            classify_detail_queue_check("c1", None, &ChatRunState::Idle, true, &Ok(q_chat.clone())),
             DetailQueueOutcome::QueuedChat {
                 position: 2,
                 depth: 4,
@@ -507,10 +509,33 @@ mod tests {
         assert_eq!(
             classify_detail_queue_check(
                 "c1",
+                Some(false),
+                &ChatRunState::Waiting,
+                false,
+                &Ok(queue_with(vec![], 0, Some(true)))
+            ),
+            DetailQueueOutcome::RecheckDetailForPumpRace
+        );
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
                 None,
                 &ChatRunState::Idle,
                 true,
                 &Err(ApiError::Network("timeout".into()))
+            ),
+            DetailQueueOutcome::RetryQueueCheckLater
+        );
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                None,
+                &ChatRunState::Idle,
+                true,
+                &Err(ApiError::HttpStatus {
+                    status: 404,
+                    message: "missing".into(),
+                })
             ),
             DetailQueueOutcome::None
         );

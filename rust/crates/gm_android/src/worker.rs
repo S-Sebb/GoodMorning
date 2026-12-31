@@ -2869,17 +2869,37 @@ fn handle_chat_detail_ok(
     if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
         return;
     }
+    let has_pending_recheck = {
+        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.session_gen == worker_gen
+            && s.chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == cid && p.idle_recheck_grace > 0)
+    };
     let check_queue_for_reply = detail.reservation_required == Some(false);
-    let check_queue_for_followup =
-        !background_refresh && detail.state == gm_core::chat::ChatRunState::Idle;
+    let check_queue_for_followup = (!background_refresh || has_pending_recheck)
+        && detail.state == gm_core::chat::ChatRunState::Idle;
     let mut queued_reply: Option<(u32, u32)> = None;
     let mut queued_chat: Option<(u32, u32)> = None;
     let mut idle_recheck_grace: u8 = 0;
+    let mut backoff_recheck = false;
     if check_queue_for_reply || check_queue_for_followup {
         match block_on_immediate(client.get_queue()) {
             Ok(q) => {
                 if check_queue_for_reply && let Some(entry) = q.find_chat_reply_entry(&cid) {
                     queued_reply = Some((entry.position, q.normalized_depth(entry.position)));
+                } else if check_queue_for_reply && q.active == Some(true) {
+                    if let Ok(refreshed) = block_on_immediate(client.get_chat(&cid, limit)) {
+                        cid = refreshed.chat.clone();
+                        detail = refreshed;
+                    }
+                    if !has_pending_recheck
+                        && detail.state == gm_core::chat::ChatRunState::Waiting
+                        && detail.reservation_required == Some(false)
+                    {
+                        // Concurrent gateway dispatch may still be forwarding a queued reply POST.
+                        idle_recheck_grace = 2;
+                    }
                 } else if check_queue_for_followup && let Some(entry) = q.find_chat_entry(&cid) {
                     queued_chat = Some((entry.position, q.normalized_depth(entry.position)));
                 } else if check_queue_for_followup && q.active == Some(true) {
@@ -2887,7 +2907,7 @@ fn handle_chat_detail_ok(
                         cid = refreshed.chat.clone();
                         detail = refreshed;
                     }
-                    if detail.state == gm_core::chat::ChatRunState::Idle {
+                    if !has_pending_recheck && detail.state == gm_core::chat::ChatRunState::Idle {
                         // Concurrent gateway dispatch may still be forwarding the POST to the viewer.
                         idle_recheck_grace = 2;
                     }
@@ -2903,6 +2923,12 @@ fn handle_chat_detail_ok(
                     clear_chat_poll_if_matches(shared, worker_gen, &cid);
                     report_global_error(handle, shared, q_err);
                     return;
+                }
+                if !q_err.is_not_found() {
+                    if !has_pending_recheck {
+                        idle_recheck_grace = 2;
+                    }
+                    backoff_recheck = true;
                 }
             }
         }
@@ -2927,13 +2953,18 @@ fn handle_chat_detail_ok(
     } else if idle_recheck_grace > 0 {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
         if s.session_gen == worker_gen {
+            let (consecutive_errors, next_poll_at) = if backoff_recheck {
+                (1, Some(Instant::now() + chat_poll_backoff_duration(1)))
+            } else {
+                (0, None)
+            };
             s.chat_poll = Some(ActiveChatPoll {
                 chat_id: cid.clone(),
                 queued: false,
                 dispatch_404_grace: 0,
                 idle_recheck_grace,
-                consecutive_errors: 0,
-                next_poll_at: None,
+                consecutive_errors,
+                next_poll_at,
             });
         }
     } else {
@@ -2941,8 +2972,14 @@ fn handle_chat_detail_ok(
         if s.session_gen == worker_gen
             && let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == cid)
         {
-            p.consecutive_errors = 0;
-            p.next_poll_at = None;
+            if backoff_recheck {
+                p.consecutive_errors = p.consecutive_errors.saturating_add(1);
+                p.next_poll_at =
+                    Some(Instant::now() + chat_poll_backoff_duration(p.consecutive_errors));
+            } else {
+                p.consecutive_errors = 0;
+                p.next_poll_at = None;
+            }
             p.dispatch_404_grace = 0;
         }
     }

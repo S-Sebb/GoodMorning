@@ -807,12 +807,15 @@ pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool 
         if !with_host(|h| h.chats_loaded) {
             spawn_fetch_chats(None);
         } else if let Some(cid) = state.chat.active_chat_id.clone()
-            && (state.chat.detail.is_none()
-                || (state.chat.turn_status == ChatTurnStatus::Idle
-                    && with_host(|h| h.chat_poll_id.as_deref() != Some(cid.as_str()))))
+            && with_host(|h| h.chat_poll_id.as_deref() != Some(cid.as_str()))
         {
-            // Recover queued new chats whose prefetch hit 404 or queued follow-ups on re-open.
-            spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
+            // Reconcile cached/prefetched chats (Running, Waiting, Idle, or 404-queued) once Quick
+            // Chat opens, without prematurely polling or marking seen while closed.
+            if state.chat.is_queued_for(&cid) {
+                arm_chat_poll(cid, state.chat.history_limit, ChatPollMode::Queued);
+            } else {
+                spawn_fetch_chat_detail(cid, state.chat.history_limit, true);
+            }
         }
     }
     if closed_qc {
@@ -2700,19 +2703,9 @@ fn spawn_prefetch_all_routes(
                             if applied {
                                 sync_chat_thumbnails(state);
                             }
-                            if queued_changed {
-                                let active_limit = state.chat.history_limit;
-                                with_host(|h| {
-                                    if h.chat_detail_seq == init_chat_detail_seq
-                                        && h.chat_poll_id.is_none()
-                                    {
-                                        h.chat_poll_id = Some(detail_id);
-                                        h.chat_poll_limit = active_limit;
-                                        h.chat_poll_mode = ChatPollMode::Queued;
-                                    }
-                                });
-                                maybe_schedule_chat_poll();
-                            }
+                            // Prefetch stays read-only while Quick Chat is closed; opening Quick
+                            // Chat reconciles and arms polling without marking unread chats seen
+                            // in the background.
                             applied || queued_changed
                         });
                     }
@@ -2738,19 +2731,7 @@ fn spawn_prefetch_all_routes(
                                 if state.chat.active_chat_id.is_none() {
                                     state.chat.select_chat(&cid);
                                 }
-                                let changed = state.chat.update_queued_position(&cid, pos, depth);
-                                let active_limit = state.chat.history_limit;
-                                with_host(|h| {
-                                    if h.chat_detail_seq == init_chat_detail_seq
-                                        && h.chat_poll_id.is_none()
-                                    {
-                                        h.chat_poll_id = Some(cid);
-                                        h.chat_poll_limit = active_limit;
-                                        h.chat_poll_mode = ChatPollMode::Queued;
-                                    }
-                                });
-                                maybe_schedule_chat_poll();
-                                changed
+                                state.chat.update_queued_position(&cid, pos, depth)
                             });
                         }
                     }
@@ -4243,6 +4224,7 @@ struct PreparedChatDetail {
     queued_reply: Option<(u32, u32)>,
     queued_chat: Option<(u32, u32)>,
     idle_recheck_grace: u8,
+    backoff_recheck: bool,
 }
 
 async fn resolve_chat_detail_queue(
@@ -4255,6 +4237,7 @@ async fn resolve_chat_detail_queue(
     let mut queued_reply = None;
     let mut queued_chat = None;
     let mut idle_recheck_grace = 0;
+    let mut backoff_recheck = false;
     if should_check_queue_after_detail(
         detail.reservation_required,
         &detail.state,
@@ -4283,6 +4266,10 @@ async fn resolve_chat_detail_queue(
                     idle_recheck_grace = DISPATCH_404_GRACE_POLLS;
                 }
             }
+            DetailQueueOutcome::RetryQueueCheckLater => {
+                idle_recheck_grace = DISPATCH_404_GRACE_POLLS;
+                backoff_recheck = true;
+            }
             DetailQueueOutcome::TerminalError => {
                 if let Err(q_err) = queue_res {
                     return Err(q_err);
@@ -4296,6 +4283,7 @@ async fn resolve_chat_detail_queue(
         queued_reply,
         queued_chat,
         idle_recheck_grace,
+        backoff_recheck,
     })
 }
 
@@ -4330,6 +4318,7 @@ fn apply_chat_detail_success(
         queued_reply,
         queued_chat,
         idle_recheck_grace,
+        backoff_recheck,
     } = prepared;
     let unread = detail.unread;
     let detail_id = detail.chat.clone();
@@ -4400,15 +4389,13 @@ fn apply_chat_detail_success(
                     if h.chat_poll_gen != poll_gen {
                         return false;
                     }
-                    if idle_recheck_grace > 0 {
-                        h.chat_idle_recheck_grace = idle_recheck_grace;
-                        h.chat_poll_id = Some(detail_id);
-                        h.chat_poll_limit = active_limit;
-                        h.chat_poll_mode = ChatPollMode::Detail;
-                        true
-                    } else if h.chat_idle_recheck_grace > 0 {
+                    if h.chat_idle_recheck_grace > 0 {
+                        // Already inside a bounded grace countdown: decrement and never re-arm.
                         h.chat_idle_recheck_grace -= 1;
                         if h.chat_idle_recheck_grace > 0 {
+                            if backoff_recheck {
+                                h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                            }
                             h.chat_poll_id = Some(detail_id);
                             h.chat_poll_limit = active_limit;
                             h.chat_poll_mode = ChatPollMode::Detail;
@@ -4418,6 +4405,15 @@ fn apply_chat_detail_success(
                             h.chat_poll_mode = ChatPollMode::Detail;
                             false
                         }
+                    } else if idle_recheck_grace > 0 {
+                        h.chat_idle_recheck_grace = idle_recheck_grace;
+                        if backoff_recheck {
+                            h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
+                        }
+                        h.chat_poll_id = Some(detail_id);
+                        h.chat_poll_limit = active_limit;
+                        h.chat_poll_mode = ChatPollMode::Detail;
+                        true
                     } else {
                         h.chat_poll_id = None;
                         h.chat_poll_mode = ChatPollMode::Detail;
@@ -4757,14 +4753,19 @@ fn maybe_schedule_chat_poll() {
             if !h.visible {
                 return None;
             }
-            h.chat_poll_id
-                .clone()
-                .map(|cid| (cid, h.chat_poll_limit, h.chat_poll_mode))
+            h.chat_poll_id.clone().map(|cid| {
+                (
+                    cid,
+                    h.chat_poll_limit,
+                    h.chat_poll_mode,
+                    h.chat_idle_recheck_grace > 0,
+                )
+            })
         });
-        if let Some((cid, limit, mode)) = next {
+        if let Some((cid, limit, mode, recheck_queue_on_idle)) = next {
             match mode {
                 ChatPollMode::Queued => spawn_poll_queued_chat(cid, limit),
-                ChatPollMode::Detail => spawn_fetch_chat_detail(cid, limit, false),
+                ChatPollMode::Detail => spawn_fetch_chat_detail(cid, limit, recheck_queue_on_idle),
             }
         }
     });
