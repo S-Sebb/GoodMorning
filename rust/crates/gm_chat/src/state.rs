@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gm_core::appearance::EditionKind;
+use gm_core::appearance::{EditionKind, Locale as CoreLocale};
 use gm_core::chat::{
     ChatAttachment, ChatDetailResponse, ChatListResponse, ChatMode, ChatRefResponse, ChatRunState,
     ChatSummary, ChatUploadResponse, DEFAULT_CHAT_LIMIT, MAX_CHAT_LIMIT, PermissionDecision,
-    QuestionField, QuestionForm, RESUME_INACTIVITY_SECONDS,
+    QuestionField, QuestionForm, RESUME_INACTIVITY_SECONDS, ReplyResponse,
 };
+use gm_core::i18n::Translator;
 use gm_ui::assets::{DeskVariant, SecretaryAvatar};
 use gm_ui::theme::Locale;
 use rune::{Image, TextEdit};
@@ -37,6 +38,10 @@ pub fn generate_page_token() -> String {
 
     format!("{hi:016x}{lo:016x}")
 }
+
+/// Translation key shown when a conversation is genuinely unavailable (HTTP 404 and not queued).
+pub const CONVERSATION_UNAVAILABLE_KEY: &str =
+    "This conversation is no longer available. Start a new one.";
 
 /// Returns `true` for high-impact website settings that the GoodMorning server allows ONLY with
 /// explicit user tap confirmation (`tap: true`), matching `assets/web/chat-settings.js::TAP`.
@@ -1217,8 +1222,8 @@ impl ChatViewState {
                 self.active_chat_id = Some(receipt.chat.clone());
             }
             if receipt.queued {
-                let pos = receipt.position.unwrap_or(1);
-                let depth = receipt.depth.unwrap_or(1);
+                let pos = receipt.position.unwrap_or(1).max(1);
+                let depth = receipt.depth.unwrap_or(pos).max(pos);
                 let baseline = self.detail.as_ref().map_or(0, |d| d.messages.len());
                 self.active_queued = Some(QueuedTurn {
                     chat_id: self.active_chat_id.clone().unwrap_or_default(),
@@ -1279,12 +1284,173 @@ impl ChatViewState {
         self.error_banner = Some(err.into());
     }
 
+    /// Returns `true` when `chat_id` is currently the active conversation and has a queued turn
+    /// or reply awaiting gateway dispatch.
+    pub fn is_queued_for(&self, chat_id: &str) -> bool {
+        self.active_chat_id.as_deref() == Some(chat_id)
+            && (self.turn_status.is_queued()
+                || self
+                    .active_queued
+                    .as_ref()
+                    .is_some_and(|q| q.chat_id == chat_id))
+    }
+
+    /// Updates or restores the live `(position, depth)` queue status for `chat_id` from
+    /// `GET /api/queue`, clearing any transient error banner.
+    ///
+    /// Returns `true` when state changed (or `false` if `chat_id` is not active or unchanged).
+    pub fn update_queued_position(&mut self, chat_id: &str, position: u32, depth: u32) -> bool {
+        if self.active_chat_id.as_deref() != Some(chat_id) {
+            return false;
+        }
+        let pos = position.max(1);
+        let norm_depth = depth.max(pos);
+        let baseline = self
+            .active_queued
+            .as_ref()
+            .filter(|q| q.chat_id == chat_id)
+            .map(|q| q.baseline_message_count)
+            .unwrap_or_else(|| {
+                self.detail
+                    .as_ref()
+                    .filter(|d| d.chat == chat_id)
+                    .map_or(0, |d| d.messages.len())
+            });
+        let next_queued = QueuedTurn {
+            chat_id: chat_id.to_owned(),
+            position: pos,
+            depth: norm_depth,
+            baseline_message_count: baseline,
+        };
+        let next_status = ChatTurnStatus::Queued {
+            position: pos,
+            depth: norm_depth,
+        };
+        let changed = self.active_queued.as_ref() != Some(&next_queued)
+            || self.turn_status != next_status
+            || self.error_banner.is_some();
+        self.active_queued = Some(next_queued);
+        self.turn_status = next_status;
+        self.error_banner = None;
+        changed
+    }
+
+    /// Transitions a queued conversation out of `Queued` into `Running` once its entry leaves
+    /// `GET /api/queue` and `GET /api/chats/<id>` is about to be polled.
+    pub fn clear_queued_for_dispatch(&mut self, chat_id: &str) -> bool {
+        if self.active_chat_id.as_deref() != Some(chat_id) {
+            return false;
+        }
+        let mut changed = false;
+        if self
+            .active_queued
+            .as_ref()
+            .is_some_and(|q| q.chat_id == chat_id)
+        {
+            self.active_queued = None;
+            changed = true;
+        }
+        if self.turn_status.is_queued() {
+            self.turn_status = ChatTurnStatus::Running { label: None };
+            changed = true;
+        }
+        changed
+    }
+
+    /// Applies a queued form/permission reply detected via `GET /api/queue` when
+    /// `ChatDetailResponse.reservation_required == Some(false)`, hiding stale pending cards and
+    /// displaying the live queue position until the reply is dispatched.
+    pub fn on_queued_reply_detected(&mut self, chat_id: &str, position: u32, depth: u32) -> bool {
+        if self.active_chat_id.as_deref() != Some(chat_id) {
+            return false;
+        }
+        let mut cleared_cards = false;
+        if let Some(detail) = self.detail.as_mut().filter(|d| d.chat == chat_id) {
+            if !detail.forms.is_empty() {
+                for form in detail.forms.drain(..) {
+                    self.form_drafts.remove(&form.id);
+                    self.form_draft_chats.remove(&form.id);
+                }
+                cleared_cards = true;
+            }
+            if !detail.permissions.is_empty() {
+                for perm in detail.permissions.drain(..) {
+                    self.permission_submitting.remove(&perm.id);
+                    self.permission_errors.remove(&perm.id);
+                }
+                cleared_cards = true;
+            }
+        }
+        let queue_changed = self.update_queued_position(chat_id, position, depth);
+        cleared_cards || queue_changed
+    }
+
+    /// Resets the active chat to a fresh conversation with the localized unavailable-conversation
+    /// message when `GET /api/chats/<id>` returns HTTP 404 and the conversation is absent from
+    /// `GET /api/queue`.
+    pub fn on_conversation_unavailable(&mut self, chat_id: &str, locale: CoreLocale) -> bool {
+        if self.active_chat_id.as_deref() != Some(chat_id) {
+            return false;
+        }
+        self.list.chats.retain(|c| c.id != chat_id);
+        let dead_key = Some(chat_id.to_owned());
+        self.drafts.remove(&dead_key);
+        self.draft_order.retain(|k| k != &dead_key);
+        self.active_chat_id = None;
+        self.detail = None;
+        self.turn_status = ChatTurnStatus::Idle;
+        self.sending = self.in_flight_sends.contains_key(&None);
+        self.in_flight_send_chat = self.sending.then_some(None);
+        self.has_more = false;
+        self.loading_older = false;
+        self.history_limit = DEFAULT_CHAT_LIMIT;
+        self.active_queued = None;
+        self.activities.clear();
+        self.expanded_activities.clear();
+        self.attachment_thumbnails.clear();
+        self.transcript_scrolled_up = false;
+        self.restore_draft(&None);
+        self.error_banner = Some(Translator::embedded().t(locale, CONVERSATION_UNAVAILABLE_KEY));
+        true
+    }
+
     /// Handles a succeeded `SubmitFormReply` request.
     pub fn on_form_reply_succeeded(&mut self, request_id: &str) {
         self.form_drafts.remove(request_id);
         self.form_draft_chats.remove(request_id);
         if let Some(detail) = self.detail.as_mut() {
             detail.forms.retain(|f| f.id != request_id);
+        }
+    }
+
+    /// Handles a succeeded `SubmitFormReply` request with its full [`ReplyResponse`], recording
+    /// owned turns and entering `Queued` state when the gateway queued the reply (`HTTP 202`).
+    pub fn on_form_reply_succeeded_with_receipt(
+        &mut self,
+        chat_id: &str,
+        request_id: &str,
+        receipt: &ReplyResponse,
+    ) {
+        self.form_drafts.remove(request_id);
+        self.form_draft_chats.remove(request_id);
+        if receipt.owner == Some(true)
+            && let Some(turn) = receipt.turn.as_deref().filter(|t| !t.is_empty())
+        {
+            self.remember_owned_turn(turn);
+        }
+        if let Some(detail) = self.detail.as_mut().filter(|d| d.chat == chat_id) {
+            detail.forms.retain(|f| f.id != request_id);
+        }
+        if self.active_chat_id.as_deref() == Some(chat_id) {
+            self.error_banner = None;
+            if receipt.queued {
+                let pos = receipt.position.unwrap_or(1).max(1);
+                let depth = receipt.depth.unwrap_or(pos).max(pos);
+                self.update_queued_position(chat_id, pos, depth);
+            } else {
+                self.active_queued = None;
+                self.turn_status = ChatTurnStatus::Running { label: None };
+            }
         }
     }
 
@@ -1301,6 +1467,32 @@ impl ChatViewState {
         self.permission_errors.remove(request_id);
         if let Some(detail) = self.detail.as_mut() {
             detail.permissions.retain(|p| p.id != request_id);
+        }
+    }
+
+    /// Handles a succeeded `SubmitPermissionReply` request with its full [`ReplyResponse`],
+    /// entering `Queued` state when the gateway queued the reply (`HTTP 202`).
+    pub fn on_permission_reply_succeeded_with_receipt(
+        &mut self,
+        chat_id: &str,
+        request_id: &str,
+        receipt: &ReplyResponse,
+    ) {
+        self.permission_submitting.remove(request_id);
+        self.permission_errors.remove(request_id);
+        if let Some(detail) = self.detail.as_mut().filter(|d| d.chat == chat_id) {
+            detail.permissions.retain(|p| p.id != request_id);
+        }
+        if self.active_chat_id.as_deref() == Some(chat_id) {
+            self.error_banner = None;
+            if receipt.queued {
+                let pos = receipt.position.unwrap_or(1).max(1);
+                let depth = receipt.depth.unwrap_or(pos).max(pos);
+                self.update_queued_position(chat_id, pos, depth);
+            } else {
+                self.active_queued = None;
+                self.turn_status = ChatTurnStatus::Running { label: None };
+            }
         }
     }
 
@@ -2673,5 +2865,159 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn queued_position_updates_dispatch_transition_and_unavailable_reset() {
+        let mut st = ChatViewState::new();
+        st.composer = TextEdit::new("Start new queued chat");
+        let _ = st.submit_composer().expect("send emitted");
+        st.on_send_succeeded_for_origin(
+            None,
+            &ChatRefResponse {
+                chat: "new_q".into(),
+                queued: true,
+                position: Some(2),
+                depth: Some(3),
+            },
+        );
+        assert!(st.is_queued_for("new_q"));
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 2,
+                depth: 3
+            }
+        );
+
+        // Live queue poll advances position and clears any transient banner.
+        st.error_banner = Some("transient".into());
+        assert!(st.update_queued_position("new_q", 1, 2));
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 1,
+                depth: 2
+            }
+        );
+        assert_eq!(st.error_banner, None);
+        // Unchanged poll reports false to skip redundant redraws.
+        assert!(!st.update_queued_position("new_q", 1, 2));
+        // Wrong chat id is ignored.
+        assert!(!st.update_queued_position("other", 1, 1));
+
+        // Leaving the queue transitions to Running while detail is fetched.
+        assert!(st.clear_queued_for_dispatch("new_q"));
+        assert!(!st.is_queued_for("new_q"));
+        assert_eq!(st.turn_status, ChatTurnStatus::Running { label: None });
+
+        // Genuinely unavailable chat resets to a new conversation with localized message.
+        st.list.chats.push(ChatSummary {
+            id: "new_q".into(),
+            title: "Gone".into(),
+            title_pending: false,
+            mode: ChatMode::Secretary,
+            created: Some(1.0),
+            active: 1.0,
+            unread: false,
+        });
+        assert!(st.on_conversation_unavailable("new_q", CoreLocale::ZhCn));
+        assert_eq!(st.active_chat_id, None);
+        assert_eq!(st.detail, None);
+        assert_eq!(st.active_queued, None);
+        assert_eq!(st.turn_status, ChatTurnStatus::Idle);
+        assert!(st.list.chats.is_empty());
+        assert_eq!(
+            st.error_banner.as_deref(),
+            Some("这个对话已经不可用了，开个新的吧。")
+        );
+    }
+
+    #[test]
+    fn queued_form_and_permission_replies_track_queue_and_hide_cards() {
+        let mut st = ChatViewState::new();
+        st.select_chat("chat_reply");
+        assert!(st.set_detail(ChatDetailResponse {
+            chat: "chat_reply".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Waiting,
+            label: "Waiting".into(),
+            forms: vec![QuestionForm {
+                id: "f1".into(),
+                title: Some("Confirm".into()),
+                fields: Vec::new(),
+                setup: None,
+                checkin: false,
+                already_done: Vec::new(),
+                metadata: None,
+            }],
+            permissions: vec![gm_core::chat::PermissionRequest {
+                id: "p1".into(),
+                action: "edit".into(),
+                resources: vec!["tasks".into()],
+            }],
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: Some(false),
+            messages: Vec::new(),
+            action_history_unavailable: false,
+            history_limited: false,
+        }));
+
+        // Queued form reply (HTTP 202) remembers owned turn and enters Queued status.
+        st.on_form_reply_succeeded_with_receipt(
+            "chat_reply",
+            "f1",
+            &ReplyResponse {
+                answered: None,
+                turn: Some("turn_form_1".into()),
+                owner: Some(true),
+                queued: true,
+                position: Some(2),
+                depth: Some(2),
+                chat: Some("chat_reply".into()),
+                job: None,
+            },
+        );
+        assert!(st.owned_turns.contains("turn_form_1"));
+        assert!(st.is_queued_for("chat_reply"));
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 2,
+                depth: 2
+            }
+        );
+        assert!(st.detail.as_ref().unwrap().forms.is_empty());
+
+        // Reload/other-tab detection on reservation_required == Some(false) clears remaining cards.
+        assert!(st.on_queued_reply_detected("chat_reply", 1, 1));
+        assert!(st.detail.as_ref().unwrap().permissions.is_empty());
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 1,
+                depth: 1
+            }
+        );
+
+        // Immediate (non-queued) permission reply enters Running status.
+        st.on_permission_reply_succeeded_with_receipt(
+            "chat_reply",
+            "p1",
+            &ReplyResponse {
+                answered: Some(true),
+                turn: None,
+                owner: None,
+                queued: false,
+                position: None,
+                depth: None,
+                chat: Some("chat_reply".into()),
+                job: None,
+            },
+        );
+        assert!(!st.is_queued_for("chat_reply"));
+        assert_eq!(st.turn_status, ChatTurnStatus::Running { label: None });
     }
 }

@@ -481,6 +481,27 @@ pub struct QueueStatusResponse {
     pub active: Option<bool>,
 }
 
+impl QueueStatusResponse {
+    /// Finds a queued chat or reply entry (`work` in `["chat", "reply"]`) for `chat_id`.
+    pub fn find_chat_entry(&self, chat_id: &str) -> Option<&QueueItem> {
+        self.queue.iter().find(|item| {
+            matches!(item.work.as_str(), "chat" | "reply") && item.chat.as_deref() == Some(chat_id)
+        })
+    }
+
+    /// Finds a queued reply entry (`work == "reply"`) for `chat_id`.
+    pub fn find_chat_reply_entry(&self, chat_id: &str) -> Option<&QueueItem> {
+        self.queue
+            .iter()
+            .find(|item| item.work == "reply" && item.chat.as_deref() == Some(chat_id))
+    }
+
+    /// Returns a normalized queue depth that is always at least `position.max(1)`.
+    pub fn normalized_depth(&self, position: u32) -> u32 {
+        self.depth.max(position).max(1)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Location (`GET /api/location`, `GET /api/location/search`, `POST /api/location`)
 // ---------------------------------------------------------------------------
