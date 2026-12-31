@@ -157,6 +157,47 @@ fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
         .collect()
 }
 
+fn decodes_as_valid_image(cache: &rune::ImageCache, bytes: Arc<[u8]>) -> bool {
+    if !is_valid_image_bytes(&bytes) {
+        return false;
+    }
+    let probe = cache.load_scaled(bytes, 180.0, 2.0);
+    let _ = probe.wait();
+    probe.error().is_none() && probe.is_ready()
+}
+
+fn evict_errored_briefing_media(
+    state: &mut GoodMorningAppState,
+    shared: &Arc<Mutex<WorkerShared>>,
+    kind: EditionKind,
+    offline: bool,
+    record_failed: bool,
+) {
+    let errored: Vec<(String, rune::ImageId)> = briefing_view_ref(state, kind, offline)
+        .loaded_media
+        .iter()
+        .filter(|(_, img)| img.error().is_some())
+        .map(|(url, img)| (url.clone(), img.id()))
+        .collect();
+    if errored.is_empty() {
+        return;
+    }
+    let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+    let session_gen = sh.session_gen;
+    for (url, id) in errored {
+        briefing_view_mut(state, kind, offline)
+            .loaded_media
+            .remove(&url);
+        sh.media_bytes.remove(&url);
+        if record_failed {
+            sh.media_failed.insert((session_gen, kind, offline, url));
+        }
+        if let Some(reg) = state.assets.as_ref() {
+            reg.cache.evict(id);
+        }
+    }
+}
+
 fn clear_briefing_media_failures(
     shared: &Arc<Mutex<WorkerShared>>,
     kind: EditionKind,
@@ -202,6 +243,9 @@ fn queue_briefing_media_after_apply(
     kind: EditionKind,
     offline: bool,
 ) {
+    // Evict any errored handles from loaded_media + media_bytes and mark them failed so we
+    // immediately enqueue the `src` fallback instead of getting stuck on corrupt cached bytes.
+    evict_errored_briefing_media(state, shared, kind, offline, true);
     let targets = {
         let view = briefing_view_ref(state, kind, offline);
         collect_briefing_media_targets(view.sections())
@@ -284,7 +328,7 @@ fn queue_briefing_media_after_apply(
             .collect();
         let target = briefing_view_mut(state, kind, offline);
         for (url, img) in decoded {
-            target.loaded_media.entry(url).or_insert(img);
+            target.loaded_media.insert(url, img);
         }
     }
     for (tx, task) in to_fetch {
@@ -327,6 +371,7 @@ impl MediaTask {
 
 fn fetch_one_media_url(
     transport: &AndroidHttpTransport,
+    decode_cache: &rune::ImageCache,
     shared: &Arc<Mutex<WorkerShared>>,
     session_gen: u64,
     kind: EditionKind,
@@ -335,22 +380,33 @@ fn fetch_one_media_url(
 ) -> Option<Arc<[u8]>> {
     let res = transport.fetch_bytes(url);
     match res {
-        Ok(bytes) if is_valid_image_bytes(&bytes) => {
+        Ok(bytes) => {
             let arc: Arc<[u8]> = Arc::from(bytes);
-            let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
-            let key = (session_gen, kind, offline, url.to_string());
-            sh.media_in_flight.remove(&key);
-            if sh.session_gen != session_gen {
-                None
-            } else {
-                if sh.media_bytes.len() >= MAX_CACHED_MEDIA_ENTRIES {
-                    sh.media_bytes.clear();
+            if decodes_as_valid_image(decode_cache, Arc::clone(&arc)) {
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.to_string());
+                sh.media_in_flight.remove(&key);
+                if sh.session_gen != session_gen {
+                    None
+                } else {
+                    if sh.media_bytes.len() >= MAX_CACHED_MEDIA_ENTRIES {
+                        sh.media_bytes.clear();
+                    }
+                    sh.media_bytes.insert(url.to_string(), arc.clone());
+                    Some(arc)
                 }
-                sh.media_bytes.insert(url.to_string(), arc.clone());
-                Some(arc)
+            } else {
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.to_string());
+                sh.media_in_flight.remove(&key);
+                sh.media_bytes.remove(url);
+                if sh.session_gen == session_gen {
+                    sh.media_failed.insert(key);
+                }
+                None
             }
         }
-        Ok(_) | Err(_) => {
+        Err(_) => {
             let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
             let key = (session_gen, kind, offline, url.to_string());
             sh.media_in_flight.remove(&key);
@@ -369,6 +425,7 @@ fn run_media_loop(
     shared: Arc<Mutex<WorkerShared>>,
     shutdown: Arc<AtomicBool>,
 ) {
+    let decode_cache = rune::ImageCache::new(Arc::new(|| {}));
     while !shutdown.load(Ordering::Acquire)
         && let Ok(task) = rx.recv()
     {
@@ -391,9 +448,16 @@ fn run_media_loop(
                 .remove(&(session_gen, kind, offline, url));
             continue;
         }
-        let mut accepted: Option<(String, Arc<[u8]>)> =
-            fetch_one_media_url(&transport, &shared, session_gen, kind, offline, &url)
-                .map(|bytes| (url.clone(), bytes));
+        let mut accepted: Option<(String, Arc<[u8]>)> = fetch_one_media_url(
+            &transport,
+            &decode_cache,
+            &shared,
+            session_gen,
+            kind,
+            offline,
+            &url,
+        )
+        .map(|bytes| (url.clone(), bytes));
         if accepted.is_none()
             && let Some(fb) = fallback_url.filter(|fb| fb != &url)
             && current_session_gen(&shared) == session_gen
@@ -418,9 +482,16 @@ fn run_media_loop(
                     accepted = Some((fb, bytes));
                 }
                 Some(Err(())) => {
-                    accepted =
-                        fetch_one_media_url(&transport, &shared, session_gen, kind, offline, &fb)
-                            .map(|bytes| (fb, bytes));
+                    accepted = fetch_one_media_url(
+                        &transport,
+                        &decode_cache,
+                        &shared,
+                        session_gen,
+                        kind,
+                        offline,
+                        &fb,
+                    )
+                    .map(|bytes| (fb, bytes));
                 }
                 None => {}
             }
@@ -1918,9 +1989,7 @@ fn fetch_edition(
             let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_edition(ed);
-                briefing_view_mut(s, kind, false)
-                    .loaded_media
-                    .retain(|_, img| img.error().is_none());
+                evict_errored_briefing_media(s, &shared_ui, kind, false, false);
                 queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                 true
             });
@@ -2248,9 +2317,7 @@ fn fetch_offline(
             let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_offline(resp);
-                briefing_view_mut(s, kind, true)
-                    .loaded_media
-                    .retain(|_, img| img.error().is_none());
+                evict_errored_briefing_media(s, &shared_ui, kind, true, false);
                 queue_briefing_media_after_apply(s, &shared_ui, kind, true);
                 true
             });
@@ -4352,7 +4419,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let body = png_bytes.to_vec();
         let server = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..6 {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut buf = [0u8; 2048];
                 let n = stream.read(&mut buf).expect("read");
@@ -4371,8 +4438,18 @@ mod tests {
                     );
                     stream.write_all(hdr.as_bytes()).unwrap();
                     stream.write_all(html).unwrap();
+                } else if req.contains("GET /media/thumb-v1/truncated.webp ") {
+                    // Valid RIFF/WEBP signature prefix but truncated/corrupt WebP payload.
+                    let corrupt_webp = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00badbytes";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        corrupt_webp.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(corrupt_webp).unwrap();
                 } else if req.contains("GET /media/full1.webp ")
                     || req.contains("GET /media/full2.webp ")
+                    || req.contains("GET /media/full3.webp ")
                 {
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -4426,6 +4503,15 @@ mod tests {
                 fallback_url: Some("/media/full2.webp".to_string()),
             })
             .unwrap();
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 1,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/truncated.webp".to_string(),
+                fallback_url: Some("/media/full3.webp".to_string()),
+            })
+            .unwrap();
         media_tx.send(MediaTask::Shutdown).unwrap();
         t.join().unwrap();
         server.join().unwrap();
@@ -4434,8 +4520,13 @@ mod tests {
             let sh = shared.lock().unwrap();
             assert!(sh.media_bytes.contains_key("/media/full1.webp"));
             assert!(sh.media_bytes.contains_key("/media/full2.webp"));
+            assert!(sh.media_bytes.contains_key("/media/full3.webp"));
             assert!(!sh.media_bytes.contains_key("/media/thumb-v1/err500.webp"));
             assert!(!sh.media_bytes.contains_key("/media/thumb-v1/badbytes.webp"));
+            assert!(
+                !sh.media_bytes
+                    .contains_key("/media/thumb-v1/truncated.webp")
+            );
             assert!(sh.media_failed.contains(&(
                 1,
                 EditionKind::Gm,
@@ -4447,6 +4538,12 @@ mod tests {
                 EditionKind::Gm,
                 false,
                 "/media/thumb-v1/badbytes.webp".to_string()
+            )));
+            assert!(sh.media_failed.contains(&(
+                1,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/truncated.webp".to_string()
             )));
         }
 
@@ -4654,5 +4751,112 @@ mod tests {
                 fallback: Some("/media/fresh.webp".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn queue_briefing_media_evicts_errored_handle_and_enqueues_fallback() {
+        let mut state = GoodMorningAppState::new(
+            AppRoute::Morning,
+            gm_core::appearance::Appearance::default(),
+            gm_core::appearance::Locale::En,
+        );
+        let reg = gm_ui::assets::AssetRegistry::load(Arc::new(|| {}), "");
+        let corrupt: Arc<[u8]> =
+            Arc::from(b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00badbytes".to_vec());
+        let bad_img = reg.cache.load_scaled(Arc::clone(&corrupt), 180.0, 2.0);
+        let _ = bad_img.wait();
+        assert!(bad_img.error().is_some());
+        state.assets = Some(reg);
+
+        let edition: gm_core::briefing::EditionResponse =
+            serde_json::from_value(serde_json::json!({
+                "schema_version": 1,
+                "date": "2026-10-13",
+                "today": "2026-10-13",
+                "kind": "gm",
+                "state": "ready",
+                "missing": false,
+                "initialized": true,
+                "can_generate": true,
+                "can_regenerate": true,
+                "lang": "en",
+                "greeting": "Good morning",
+                "sections": [
+                    {
+                        "index": 0,
+                        "number": 1,
+                        "id": "sec-news",
+                        "type": "news",
+                        "title": "News",
+                        "title_base": "News",
+                        "layout_hint": "column",
+                        "blocks": [
+                            {
+                                "type": "news",
+                                "category": "AI",
+                                "stories": [
+                                    {
+                                        "headline": "Corrupt thumb",
+                                        "summary": "Summary",
+                                        "image": {
+                                            "src": "/media/full-ok.webp",
+                                            "small_src": "/media/thumb-v1/corrupt.webp"
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }))
+            .expect("edition");
+        state.apply_edition(edition);
+        state
+            .morning
+            .loaded_media
+            .insert("/media/thumb-v1/corrupt.webp".to_string(), bad_img);
+
+        let (media_tx, media_rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(WorkerShared {
+            session_gen: 2,
+            media_tx: Some(media_tx),
+            ..WorkerShared::default()
+        }));
+        shared
+            .lock()
+            .unwrap()
+            .media_bytes
+            .insert("/media/thumb-v1/corrupt.webp".to_string(), corrupt);
+
+        queue_briefing_media_after_apply(&mut state, &shared, EditionKind::Gm, false);
+
+        assert!(
+            !state
+                .morning
+                .loaded_media
+                .contains_key("/media/thumb-v1/corrupt.webp")
+        );
+        {
+            let sh = shared.lock().unwrap();
+            assert!(!sh.media_bytes.contains_key("/media/thumb-v1/corrupt.webp"));
+            assert!(sh.media_failed.contains(&(
+                2,
+                EditionKind::Gm,
+                false,
+                "/media/thumb-v1/corrupt.webp".to_string()
+            )));
+        }
+        match media_rx
+            .try_recv()
+            .expect("fallback fetch must be enqueued")
+        {
+            MediaTask::Fetch {
+                url, fallback_url, ..
+            } => {
+                assert_eq!(url, "/media/full-ok.webp");
+                assert_eq!(fallback_url, None);
+            }
+            MediaTask::Shutdown => panic!("unexpected shutdown"),
+        }
     }
 }

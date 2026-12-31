@@ -200,8 +200,8 @@ class PreviewMetadata(HTMLParser):
     @property
     def image(self):
         for key in (
-            "og:image",
             "og:image:secure_url",
+            "og:image",
             "twitter:image",
             "link:image_src",
             "jsonld:image",
@@ -448,7 +448,8 @@ def fetch_public(url, limit, deadline, accept=HTML_ACCEPT):
 
 
 def cache_previews(urls, directory, shared_directory=None, hints=None, direct=False):
-    """Serialize date manifests; successes persist, failures retry after one hour.
+    """Serialize date manifests; successes persist, transient failures retry after 60s,
+    deterministic misses after one hour, and budget exhaustion is not persisted.
     hints maps article URLs to image URLs their news feed supplied; direct URLs are images themselves."""
     if directory.is_symlink() or directory.resolve() != directory:
         raise ValueError("Refusing symlinked preview cache")
@@ -513,6 +514,7 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
                 return url, entry
         deadline = min(time.monotonic() + 18, budget)
         host = urlsplit(url).hostname
+        hint_error = None
         try:
             if deadline <= time.monotonic():
                 raise BudgetExhausted("Article preview budget exhausted")
@@ -530,9 +532,10 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
                     }
                 except BudgetExhausted:
                     raise
-                except Exception:
-                    # Hint CDN failure must not mark the article host as refusing; fall back to HTML.
-                    pass
+                except Exception as err:
+                    # Hint CDN failure must not mark the article host as refusing; fall back to HTML,
+                    # but keep its classification so a transient hint timeout is not masked by a 403.
+                    hint_error = err
             if deadline <= time.monotonic():
                 raise BudgetExhausted("Article preview budget exhausted")
             with lock:
@@ -561,6 +564,12 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
             )
         except Exception as error:
             backoff = _failure_backoff_seconds(error)
+            if hint_error is not None:
+                hint_backoff = _failure_backoff_seconds(hint_error)
+                if hint_backoff is None:
+                    backoff = None
+                elif backoff is not None:
+                    backoff = min(backoff, hint_backoff)
             return url, {
                 "status": "unavailable",
                 "reason": str(error)[:180],

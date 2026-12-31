@@ -219,6 +219,37 @@ class ParsingTests(unittest.TestCase):
             ],
         )
 
+    def test_feed_image_edge_cases_unicode_zero_medium_atom_and_query_params(self):
+        items = self.parse("""<rss xmlns:media="http://search.yahoo.com/mrss/"
+            xmlns:atom="http://www.w3.org/2005/Atom"><channel>
+            <item><title>Unicode width and zero size</title><link>https://example.com/u</link>
+              <media:content width="²" url="https://cdn.example.com/unicode-w.jpg"/>
+              <media:content width="0" url="https://cdn.example.com/zero-w.jpg"/>
+              <media:content height="0" url="https://cdn.example.com/zero-h.jpg"/>
+            </item>
+            <item><title>Video medium with image type rejected</title><link>https://example.com/v</link>
+              <media:content medium="video" type="image/jpeg" width="1200" url="https://cdn.example.com/video-poster.jpg"/>
+              <media:content medium="audio" type="image/png" width="1200" url="https://cdn.example.com/audio-art.png"/>
+              <atom:link rel="enclosure" type="image/png" width="1" height="1" href="https://cdn.example.com/tiny-atom.png"/>
+              <atom:link rel="enclosure" type="image/jpeg" width="600" href="https://cdn.example.com/good-atom.jpg"/>
+            </item>
+            <item><title>Inline img query params ignored for width/height</title><link>https://example.com/q</link>
+              <description>&lt;img src="https://cdn.example.com/pic.jpg?width=1&amp;height=2" /&gt;&lt;img src="https://cdn.example.com/big.jpg?width=140" width="700" /&gt;</description>
+            </item>
+            <item><title>Inline img query param width=1 not mistaken for pixel</title><link>https://example.com/q2</link>
+              <description>&lt;img src="https://cdn.example.com/photo.jpg?width=1&amp;height=1" /&gt;</description>
+            </item>
+            </channel></rss>""")
+        self.assertEqual(
+            [item.get("image") for item in items],
+            [
+                "https://cdn.example.com/unicode-w.jpg",
+                "https://cdn.example.com/good-atom.jpg",
+                "https://cdn.example.com/big.jpg?width=140",
+                "https://cdn.example.com/photo.jpg?width=1&height=1",
+            ],
+        )
+
     def test_hn_date_is_submission_not_publication(self):
         payload = {
             "hits": [
@@ -576,6 +607,22 @@ class CacheTests(unittest.TestCase):
                 req_guardian: "https://i.guim.co.uk/story-700.jpg",
                 req_clean: "https://cdn.example.com/clean.jpg",
             },
+        )
+        # An imageless HN entry for the same canonical URL must not hide the RSS image row.
+        self.cache.archive(
+            [
+                {
+                    **article(
+                        url="https://www.TheGuardian.com/world/story?utm_source=hn&id=1",
+                    ),
+                    "published": "2026-10-08T23:59:00+00:00",
+                }
+            ],
+            "hn",
+        )
+        self.assertEqual(
+            feed_images(self.directory.name, [req_guardian]),
+            {req_guardian: "https://i.guim.co.uk/story-700.jpg"},
         )
 
     def test_offline_never_calls_opener(self):

@@ -138,6 +138,9 @@ class NewsCache:
         return known
 
 
+_CANONICAL_FALLBACK_SCAN_LIMIT = 5000
+
+
 def feed_images(directory, urls):
     """Feed-supplied image URLs for archived articles; read-only, never creates a cache."""
     from .news import canonical_url
@@ -156,6 +159,8 @@ def feed_images(directory, urls):
         if isinstance(image, str) and image:
             by_raw[row_url] = image
             by_canon[canonical_url(row_url) or row_url] = image
+            return True
+        return False
 
     db = sqlite3.connect(
         "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro",
@@ -178,12 +183,24 @@ def feed_images(directory, urls):
             if orig not in by_raw and canon not in by_canon
         }
         if missing_canons:
-            for row_url, payload in db.execute(
-                "SELECT url, payload FROM articles WHERE instr(payload, '\"image\"') > 0"
-            ).fetchall():
-                row_canon = canonical_url(row_url) or row_url
-                if row_canon in missing_canons:
-                    record(row_url, payload)
+            cursor = db.execute(
+                "SELECT rowid, url FROM articles ORDER BY published DESC LIMIT ?",
+                (_CANONICAL_FALLBACK_SCAN_LIMIT,),
+            )
+            try:
+                for rowid, row_url in cursor:
+                    row_canon = canonical_url(row_url) or row_url
+                    if row_canon not in missing_canons:
+                        continue
+                    payload_row = db.execute(
+                        "SELECT payload FROM articles WHERE rowid = ?", (rowid,)
+                    ).fetchone()
+                    if payload_row and record(row_url, payload_row[0]):
+                        missing_canons.discard(row_canon)
+                        if not missing_canons:
+                            break
+            finally:
+                cursor.close()
     finally:
         db.close()
     result = {}

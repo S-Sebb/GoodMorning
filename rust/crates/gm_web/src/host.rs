@@ -2985,15 +2985,13 @@ fn spawn_fetch_preview(
                     && let BriefingSource::LivePreview(existing) = &mut target.source
                     && existing.job.id.as_deref() == Some(job_id.as_str())
                 {
-                    needs_image_refresh = crate::should_refresh_preview_for_images(
+                    needs_image_refresh = crate::apply_incremental_preview_update(
+                        existing,
+                        preview,
                         after,
-                        preview.sections.is_some(),
-                        existing.image_revision.as_deref(),
-                        preview.image_revision.as_deref(),
                         still_active,
                         finished_ready,
                     );
-                    existing.apply_preview_update(preview);
                     target.sync_checkin_draft();
                     target.sync_job_forms();
                     sync_briefing_media(state, kind);
@@ -5212,6 +5210,55 @@ fn sync_errored_briefing_media_fallbacks(state: &mut GoodMorningAppState) -> boo
     started
 }
 
+fn collect_next_briefing_media_urls(target: &gm_briefing::BriefingViewState) -> Vec<String> {
+    // Zero allocations when every story/cover already has a pending, ready, or settled fallback.
+    let mut to_fetch: Vec<String> = Vec::new();
+    let mut visit = |small_src: Option<&str>, src: &str| {
+        let next_url = crate::next_briefing_media_url(small_src, src, |u| {
+            if to_fetch.iter().any(|queued| queued == u) {
+                return crate::MediaLoadState::PendingOrReady;
+            }
+            match target.loaded_media.get(u) {
+                None => crate::MediaLoadState::Missing,
+                Some(img) if img.error().is_some() => crate::MediaLoadState::Errored,
+                Some(_) => crate::MediaLoadState::PendingOrReady,
+            }
+        });
+        if let Some(url) = next_url {
+            to_fetch.push(url.to_string());
+        }
+    };
+    for section in target.sections() {
+        for block in &section.blocks {
+            match block {
+                BriefingBlock::News(news) => {
+                    for item in &news.stories {
+                        if let Some(img) = item.image.as_ref() {
+                            visit(img.small_src.as_deref(), &img.src);
+                        }
+                    }
+                }
+                BriefingBlock::Episodes(episodes) => {
+                    for item in &episodes.items {
+                        if let Some(img) = item.image.as_ref() {
+                            visit(img.small_src.as_deref(), &img.src);
+                        }
+                    }
+                }
+                BriefingBlock::Deals(deals) => {
+                    for item in &deals.items {
+                        if let Some(img) = item.image.as_ref() {
+                            visit(img.small_src.as_deref(), &img.src);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    to_fetch
+}
+
 fn sync_briefing_media_target(
     state: &mut GoodMorningAppState,
     kind: EditionKind,
@@ -5228,52 +5275,15 @@ fn sync_briefing_media_target(
     };
     // Fetch `small_src` first when present; only fall back to full `src` if `small_src` failed
     // (`error().is_some()`), so we never double-download on the happy path.
-    let mut pairs: Vec<(Option<String>, String)> = Vec::new();
-    for section in target.sections() {
-        for block in &section.blocks {
-            match block {
-                BriefingBlock::News(news) => {
-                    for item in &news.stories {
-                        if let Some(img) = item.image.as_ref() {
-                            pairs.push((img.small_src.clone(), img.src.clone()));
-                        }
-                    }
-                }
-                BriefingBlock::Episodes(episodes) => {
-                    for item in &episodes.items {
-                        if let Some(img) = item.image.as_ref() {
-                            pairs.push((img.small_src.clone(), img.src.clone()));
-                        }
-                    }
-                }
-                BriefingBlock::Deals(deals) => {
-                    for item in &deals.items {
-                        if let Some(img) = item.image.as_ref() {
-                            pairs.push((img.small_src.clone(), img.src.clone()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    let to_fetch = collect_next_briefing_media_urls(target);
+    if to_fetch.is_empty() {
+        return false;
     }
-    let mut started = false;
-    for (small_src, src) in pairs {
-        let next_url = crate::next_briefing_media_url(small_src.as_deref(), &src, |u| match target
-            .loaded_media
-            .get(u)
-        {
-            None => crate::MediaLoadState::Missing,
-            Some(img) if img.error().is_some() => crate::MediaLoadState::Errored,
-            Some(_) => crate::MediaLoadState::PendingOrReady,
-        });
-        if let Some(url) = next_url {
-            let img = reg.cache.url(url, 180.0, 2.0);
-            target.loaded_media.insert(url.to_string(), img);
-            started = true;
-        }
+    for url in to_fetch {
+        let img = reg.cache.url(&url, 180.0, 2.0);
+        target.loaded_media.insert(url, img);
     }
-    started
+    true
 }
 
 fn sync_chat_thumbnails(state: &mut GoodMorningAppState) {

@@ -422,15 +422,13 @@ _NON_IMAGE_MEDIA_EXTS = (
     ".flv",
     ".pdf",
 )
-_IMG_WIDTH_RE = re.compile(r"""\bwidth\s*=\s*["']?(\d+)(?:px)?\b""", re.IGNORECASE)
-_IMG_TINY_RE = re.compile(r"""\b(?:width|height)\s*=\s*["']?[0-2]\b""", re.IGNORECASE)
 
 
 def _parse_dimension(raw):
     text = (raw or "").strip().lower()
     if text.endswith("px"):
         text = text[:-2].strip()
-    if text.isdigit():
+    if text.isascii() and text.isdigit() and len(text) <= 6:
         return int(text)
     return None
 
@@ -438,7 +436,7 @@ def _parse_dimension(raw):
 def _is_tiny_media_element(elem):
     for attr in ("width", "height"):
         dim = _parse_dimension(elem.get(attr))
-        if dim is not None and 1 <= dim <= 2:
+        if dim is not None and dim <= 2:
             return True
     return False
 
@@ -446,15 +444,38 @@ def _is_tiny_media_element(elem):
 def _media_content_is_image(elem, url):
     medium = (elem.get("medium") or "").strip().lower()
     mime = (elem.get("type") or "").strip().lower()
-    if medium == "image" or mime.startswith("image/"):
-        return True
-    if medium or mime:
+    if medium and medium != "image":
         return False
+    if mime:
+        return mime.startswith("image/")
+    if medium == "image":
+        return True
     try:
         path = urllib.parse.urlsplit(url).path.lower()
     except ValueError:
         return False
     return not path.endswith(_NON_IMAGE_MEDIA_EXTS)
+
+
+def _extract_img_tags(markup_text):
+    from html.parser import HTMLParser
+
+    class _ImgTagParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.images = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag != "img":
+                return
+            values = {name.lower(): (val or "") for name, val in attrs}
+            src = values.get("src", "").strip()
+            if src:
+                self.images.append((src, values.get("width"), values.get("height")))
+
+    parser = _ImgTagParser()
+    parser.feed(html.unescape(markup_text or ""))
+    return parser.images
 
 
 def feed_image(item, *markup):
@@ -485,24 +506,28 @@ def feed_image(item, *markup):
         ) and not _is_tiny_media_element(e):
             add(e.get("url"), _parse_dimension(e.get("width")), 1)
     for e in item.iter("{http://www.w3.org/2005/Atom}link"):
-        if e.get("rel") == "enclosure" and (
-            e.get("type") or ""
-        ).strip().lower().startswith("image/"):
+        if (
+            e.get("rel") == "enclosure"
+            and (e.get("type") or "").strip().lower().startswith("image/")
+            and not _is_tiny_media_element(e)
+        ):
             add(e.get("href"), _parse_dimension(e.get("width")), 2)
     for ns in MEDIA_NS:
         for e in item.iter(ns + "thumbnail"):
             if not _is_tiny_media_element(e):
                 add(e.get("url"), _parse_dimension(e.get("width")), 3)
     for text in markup:
-        for match in IMG_SRC.finditer(html.unescape(text or "")):
+        for src, width_attr, height_attr in _extract_img_tags(text):
+            w = _parse_dimension(width_attr)
+            h = _parse_dimension(height_attr)
             # Skip tracking pixels and spacers, which some feeds embed in every item.
-            if _IMG_TINY_RE.search(match.group(0)) or re.search(
-                r"pixel|tracking|spacer|beacon", match.group(1), re.IGNORECASE
+            if (
+                (w is not None and w <= 2)
+                or (h is not None and h <= 2)
+                or re.search(r"pixel|tracking|spacer|beacon", src, re.IGNORECASE)
             ):
                 continue
-            width_match = _IMG_WIDTH_RE.search(match.group(0))
-            width = int(width_match.group(1)) if width_match else None
-            add(match.group(1), width, 4)
+            add(src, w, 4)
 
     if not candidates:
         return None

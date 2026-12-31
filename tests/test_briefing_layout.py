@@ -314,24 +314,24 @@ class PublisherBoundaryTests(unittest.TestCase):
             p.feed(markup)
             return p.image
 
-        # Priority: og:image > og:image:secure_url > twitter:image > link[rel=image_src] > JSON-LD
+        # Priority: og:image:secure_url > og:image > twitter:image > link[rel=image_src] > JSON-LD
         self.assertEqual(
             parse(
                 '<script type="application/ld+json">{"image":"https://ex.com/ld.jpg"}</script>'
                 '<link rel="image_src" href="https://ex.com/link.jpg">'
                 '<meta name="twitter:image" content="https://ex.com/tw.jpg">'
+                '<meta property="og:image" content="http://ex.com/insecure-og.jpg">'
                 '<meta property="og:image:secure_url" content="https://ex.com/sec.jpg">'
-                '<meta property="og:image" content="https://ex.com/og.jpg">'
             ),
-            "https://ex.com/og.jpg",
+            "https://ex.com/sec.jpg",
         )
         self.assertEqual(
             parse(
                 '<link rel="image_src" href="https://ex.com/link.jpg">'
                 '<meta name="twitter:image" content="https://ex.com/tw.jpg">'
-                '<meta property="og:image:secure_url" content="https://ex.com/sec.jpg">'
+                '<meta property="og:image" content="https://ex.com/og.jpg">'
             ),
-            "https://ex.com/sec.jpg",
+            "https://ex.com/og.jpg",
         )
         self.assertEqual(
             parse('<link rel="image_src" href="https://ex.com/link.jpg">'),
@@ -419,22 +419,42 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertEqual(saved[timeout_url]["retry_after"], 10_060.0)
         self.assertEqual(saved[forbidden_url]["retry_after"], 13_600.0)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("PIL"), "Optional Pillow dependency not installed"
+    )
+    def test_transient_hint_timeout_not_masked_by_article_403_lockout(self):
+        url = "https://www.theguardian.com/world/story"
+        hint = "https://i.guim.co.uk/img/media/story.jpg"
+
+        def fetch(target_url, limit, deadline, *args, **kwargs):
+            if target_url == hint:
+                raise TimeoutError("CDN read timed out")
+            raise images.PublisherStatus(403)
+
+        with (
+            tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory,
+            patch.object(images.time, "time", return_value=20_000.0),
+            patch.object(images, "fetch_public", side_effect=fetch),
+        ):
+            root = Path(directory)
+            receipt = images.cache_previews([url], root, hints={url: hint})
+            saved = json.loads((root / "manifest.json").read_text())
+
+        self.assertEqual(receipt[url]["status"], "unavailable")
+        self.assertEqual(saved[url]["retry_after"], 20_060.0)
+
     def test_html_news_card_falls_back_to_second_citation_image(self):
+        from goodmorning.briefings import briefing_glance
         from goodmorning.briefings.briefing_document import render_block
 
+        refs = [
+            ["Reuters", "https://www.reuters.com/ai-story"],
+            ["The Guardian", "https://www.theguardian.com/ai-story"],
+        ]
         block = [
             "news",
             "AI",
-            [
-                [
-                    "Story headline",
-                    "Story summary",
-                    [
-                        ["Reuters", "https://www.reuters.com/ai-story"],
-                        ["The Guardian", "https://www.theguardian.com/ai-story"],
-                    ],
-                ]
-            ],
+            [["Story headline", "Story summary", refs]],
         ]
         cached = {
             "https://www.theguardian.com/ai-story": {
@@ -448,6 +468,13 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertIn("media/abc.webp", rendered)
         self.assertIn("The Guardian", rendered)
         self.assertNotIn("text-only", rendered)
+
+        glance_html = briefing_glance.story(
+            "Story headline", "Story summary", refs, "AI", "", cached
+        )
+        self.assertIn("media/abc.webp", glance_html)
+        self.assertIn("has-pic", glance_html)
+        self.assertIn("The Guardian", glance_html)
 
     def test_private_protocols_addresses_and_credentials_are_refused(self):
         for url in (
