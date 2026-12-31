@@ -85,10 +85,14 @@ def server(script, timeout=120):
 
 
 def build_archive(commit, target, *, rune_app_dir=None):
-    """The public archive: allowlisted regular files from the commit plus optional staged Rune web bundle.
+    """The public archive: allowlisted regular files from the commit plus the required staged Rune web bundle.
 
     Byte-for-byte reproducible, so an interrupted deployment can rerun under the same name.
     """
+    if rune_app_dir is None:
+        raise Stop(
+            "A staged Rune web bundle directory (rune_app_dir) is required to build a release archive."
+        )
     raw = subprocess.run(
         ["git", "archive", "--format=tar", commit],
         cwd=ROOT,
@@ -96,29 +100,23 @@ def build_archive(commit, target, *, rune_app_dir=None):
         capture_output=True,
     ).stdout
     staged_entries = []
-    if rune_app_dir is not None:
-        dist = Path(rune_app_dir)
-        if (
-            not (dist / "index.html").is_file()
-            or not (dist / "manifest.json").is_file()
-        ):
-            raise Stop(
-                f"Rune web bundle at {dist} is missing index.html or manifest.json."
-            )
-        for path in sorted(dist.rglob("*")):
-            if path.is_symlink() or not path.is_file():
-                continue
-            rel = path.relative_to(dist).as_posix()
-            info = tarfile.TarInfo(f"rust/web-dist/app/{rel}")
-            data = path.read_bytes()
-            info.size = len(data)
-            info.mtime = 0
-            info.mode = 0o644
-            info.uid = 0
-            info.gid = 0
-            info.uname = ""
-            info.gname = ""
-            staged_entries.append((info, data))
+    dist = Path(rune_app_dir)
+    if not (dist / "index.html").is_file() or not (dist / "manifest.json").is_file():
+        raise Stop(f"Rune web bundle at {dist} is missing index.html or manifest.json.")
+    for path in sorted(dist.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(dist).as_posix()
+        info = tarfile.TarInfo(f"rust/web-dist/app/{rel}")
+        data = path.read_bytes()
+        info.size = len(data)
+        info.mtime = 0
+        info.mode = 0o644
+        info.uid = 0
+        info.gid = 0
+        info.uname = ""
+        info.gname = ""
+        staged_entries.append((info, data))
     with (
         tarfile.open(fileobj=io.BytesIO(raw)) as archive,
         open(target, "wb") as file,
@@ -251,6 +249,11 @@ def main():
                 str(ROOT / "rust/scripts/build_web_app.py"),
                 "--out",
                 str(rune_dist),
+            )
+        else:
+            raise Stop(
+                "Rune web bundle is required: pass --rune-app-dir, stage rust/web-dist/app/manifest.json, "
+                "or run from a checkout containing rust/scripts/build_web_app.py."
             )
         archive = Path(directory) / f"{name}.tar.gz"
         files = build_archive(commit, archive, rune_app_dir=rune_dist)

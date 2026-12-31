@@ -3106,15 +3106,7 @@ def handler_for(gateway):
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             self.send_header("Vary", vary or "Accept-Encoding")
-            if csp is not None:
-                policy = csp
-            else:
-                policy = (
-                    POLICY.replace("img-src 'self'", "img-src 'self' blob:")
-                    if mime.startswith("text/html")
-                    and (b'id="chat-config"' in data or b'id="quick-chat"' in data)
-                    else POLICY
-                )
+            policy = csp if csp is not None else POLICY
             self.send_header("Content-Security-Policy", policy)
             self.send_header("X-Content-Type-Options", "nosniff")
             # Native same-origin forms need a non-null Origin for strict CSRF checks.
@@ -3954,7 +3946,12 @@ def handler_for(gateway):
                         ("offline-owner:" + session["user_id"]).encode()
                     ).hexdigest()[:32]
                     if status != 200:
-                        return self.respond(data, status, owner=owner)
+                        return self.respond(
+                            data,
+                            status,
+                            headers.get("Content-Type", "application/json"),
+                            owner=owner,
+                        )
                     mime = headers.get("Content-Type", "application/json")
                     is_rune_shell = mime.startswith("text/html") and any(
                         k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
@@ -4008,12 +4005,16 @@ def handler_for(gateway):
                         text,
                         count=1,
                     )
+                    nav_owner = hashlib.sha256(
+                        ("offline-owner:" + session["user_id"]).encode()
+                    ).hexdigest()[:32]
                     return self.respond(
                         text.encode(),
                         status,
                         mime,
                         cache="no-store",
                         vary="Accept-Encoding, Cookie",
+                        owner=nav_owner,
                         csp=rune_app.RUNE_SHELL_CSP,
                     )
                 # Personal pages/media never enter durable browser or shared proxy caches;

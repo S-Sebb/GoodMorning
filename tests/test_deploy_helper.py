@@ -159,16 +159,31 @@ class DeployHelperTests(unittest.TestCase):
         release = load("release")
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             target = Path(directory) / "public.tar.gz"
-            count = release.build_archive("HEAD", target)
+            with self.assertRaises(release.Stop):
+                release.build_archive("HEAD", target)
+            dist = Path(directory) / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<!doctype html>", encoding="utf-8")
+            (dist / "manifest.json").write_text("{}", encoding="utf-8")
+            count = release.build_archive("HEAD", target, rune_app_dir=dist)
             first = target.read_bytes()
-            release.build_archive("HEAD", target)
+            release.build_archive("HEAD", target, rune_app_dir=dist)
             self.assertEqual(
                 target.read_bytes(), first, "A rerun must rebuild the identical archive"
             )
             with tarfile.open(target) as archive:
                 names = {item.name for item in archive.getmembers()}
         self.assertEqual(len(names), count)
-        self.assertTrue({Path(name).parts[0] for name in names} <= helper.ALLOWED)
+        self.assertTrue(
+            {
+                Path(name).parts[0]
+                for name in names
+                if not name.startswith("rust/web-dist/app/")
+            }
+            <= helper.ALLOWED
+        )
+        self.assertIn("rust/web-dist/app/index.html", names)
+        self.assertIn("rust/web-dist/app/manifest.json", names)
         for required in (
             "LICENSE",
             "AGENTS.md",

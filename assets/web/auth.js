@@ -12,7 +12,7 @@ document.querySelectorAll('[data-password-target]').forEach(button => {
     button.setAttribute('aria-label', authT(button.getAttribute('data-ui-aria-label')));
   });
 });
-// Evening check-in answers kept for reloads (browser.js) leave the device with the account.
+// Evening check-in answers kept for reloads leave the device with the account.
 function forgetCheckins() {
   try {
     for (const key of Object.keys(localStorage)) if (key.startsWith('goodmorningCheckin:')) localStorage.removeItem(key);
@@ -65,8 +65,6 @@ document.addEventListener('website:before-refresh', event => {
 if (logout) logout.addEventListener('click', async () => {
   logout.disabled = true;
   try {
-    // This device stops receiving the account's notifications (app.js).
-    if (typeof goodmorningBeforeSignOut === 'function') await goodmorningBeforeSignOut();
     forgetCheckins();  // Even if the server cannot be told: the person is leaving this device.
     const response = await fetch('/api/auth/logout', {
       method:'POST',headers:{'Content-Type':'application/json','X-Briefing-CSRF':logout.dataset.csrf},

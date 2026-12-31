@@ -7,6 +7,7 @@ const OFFLINE_KINDS = ['gm', 'gn'];
 const OFFLINE_APIS = ['/api/offline/gm', '/api/offline/gn'];
 const OFFLINE_SHELLS = ['/offline/gm', '/offline/gn'];
 const BOOTSTRAP_API = '/api/ui/bootstrap';
+const BOOT_GUARD_PATH = '/rune-app/boot-guard.js';
 const PREFIX = 'offline-';
 const RUNE_CACHE = 'rune-app-v1';
 const STATIC_CACHE = 'static-assets-v1';
@@ -58,13 +59,24 @@ self.addEventListener('fetch', event => {
     event.respondWith(immutableAsset(request, STATIC_CACHE, null, event));
     return;
   }
+  if (url.pathname === BOOT_GUARD_PATH) {
+    event.respondWith(bootGuardAsset(request, event));
+    return;
+  }
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then(response => {
       if (failed(response)) return offlineNavigate(request, response);
       // The sign-in page means nobody is signed in here; the password page may mean a password change is due.
       // Neither waits, so a connection lost right after never leaves the copies behind.
       const path = url.pathname;
-      event.waitUntil(response.ok && path === '/login' ? forgetAll() : response.ok && path === '/password' ? update() : updateWhenQuiet());
+      const finalPath = response.url ? new URL(response.url, self.location.origin).pathname : path;
+      if (response.status === 401 || response.status === 403 || (response.ok && (path === '/login' || finalPath === '/login'))) {
+        event.waitUntil(forgetAll());
+      } else {
+        event.waitUntil(
+          reconcileOwner(response).then(() => (response.ok && path === '/password' ? update() : updateWhenQuiet()))
+        );
+      }
       return response;
     }, () => offlineNavigate(request)));
     return;
@@ -76,6 +88,9 @@ self.addEventListener('fetch', event => {
         return response;
       }
       if (failed(response)) return offlineApi(url.pathname, response);
+      if (response.headers?.get?.('X-GoodMorning-Owner')) {
+        event.waitUntil(reconcileOwner(response));
+      }
       return response;
     }, () => offlineApi(url.pathname)));
     return;
@@ -98,7 +113,13 @@ self.addEventListener('fetch', event => {
       }
       return otherwise;
     };
-    event.respondWith(fetch(request).then(response => failed(response) ? keptFile(response) : response, () => keptFile(Response.error())));
+    event.respondWith(fetch(request).then(response => {
+      if (failed(response)) return keptFile(response);
+      if (response.headers?.get?.('X-GoodMorning-Owner')) {
+        event.waitUntil(reconcileOwner(response));
+      }
+      return response;
+    }, () => keptFile(Response.error())));
   }
 });
 
@@ -218,6 +239,27 @@ async function writeRuneMeta(cache, meta) {
   await cache.put(runeMetaUrl(), makeJsonResponse(meta));
 }
 
+async function offlineShellBundleHashes() {
+  const hashes = new Set();
+  try {
+    const offlineCache = await kept();
+    if (!offlineCache) return hashes;
+    for (const shellPath of OFFLINE_SHELLS) {
+      const entry = await offlineCache.match(shellPath, {ignoreVary: true});
+      if (!entry || typeof entry.text !== 'function') continue;
+      const html = await entry.clone().text();
+      for (const match of html.matchAll(/\/rune-app\/([0-9a-f]{16})\//g)) {
+        hashes.add(match[1]);
+      }
+      const metaMatch = /name=["']gm-bundle-hash["'][^>]*content=["']([0-9a-f]{16})["']/.exec(html);
+      if (metaMatch) hashes.add(metaMatch[1]);
+    }
+  } catch {
+    // Ignore Cache Storage or body read errors.
+  }
+  return hashes;
+}
+
 async function pruneRuneCacheKeys(runeCache, keepHashes) {
   for (const entry of await runeCache.keys()) {
     const pathname = new URL(entry.url).pathname;
@@ -225,6 +267,22 @@ async function pruneRuneCacheKeys(runeCache, keepHashes) {
     const match = RUNE_BUNDLE_RE.exec(pathname);
     if (!match || !keepHashes.has(match[1])) await runeCache.delete(entry);
   }
+}
+
+async function pruneRuneAfterOfflineRefresh() {
+  await enqueueRuneOp(async () => {
+    try {
+      const runeCache = await caches.open(RUNE_CACHE);
+      const meta = await readRuneMeta(runeCache);
+      const keepHashes = new Set(meta.recentHashes);
+      if (meta.activeHash) keepHashes.add(meta.activeHash);
+      if (keepHashes.size === 0) return;
+      for (const h of await offlineShellBundleHashes()) keepHashes.add(h);
+      await pruneRuneCacheKeys(runeCache, keepHashes);
+    } catch {
+      // Ignore Cache Storage errors.
+    }
+  });
 }
 
 async function boundStaticAssetsCache(staticCache, capShared = false) {
@@ -378,7 +436,9 @@ async function syncRuneCache(message, sourceClient) {
       // bytes it warmed outside the currently committed `recentHashes`.
       if (sourceId && !liveIds.has(sourceId)) {
         if (meta.recentHashes.length > 0) {
-          await pruneRuneCacheKeys(runeCache, new Set(meta.recentHashes));
+          const keepOnDiscard = new Set(meta.recentHashes);
+          for (const h of await offlineShellBundleHashes()) keepOnDiscard.add(h);
+          await pruneRuneCacheKeys(runeCache, keepOnDiscard);
         }
         return;
       }
@@ -416,11 +476,13 @@ async function syncRuneCache(message, sourceClient) {
           if (!keepHashes.has(h)) delete meta.sharedByHash[h];
         }
         await writeRuneMeta(runeCache, meta);
-        await pruneRuneCacheKeys(runeCache, keepHashes);
-        const allKeptHaveSharedSets = [...keepHashes].every(h => Array.isArray(meta.sharedByHash[h]));
+        const pruneKeep = new Set(keepHashes);
+        for (const h of await offlineShellBundleHashes()) pruneKeep.add(h);
+        await pruneRuneCacheKeys(runeCache, pruneKeep);
+        const allKeptHaveSharedSets = [...pruneKeep].every(h => Array.isArray(meta.sharedByHash[h]));
         if (allKeptHaveSharedSets) {
           const referencedShared = new Set();
-          for (const h of keepHashes) {
+          for (const h of pruneKeep) {
             for (const p of meta.sharedByHash[h]) referencedShared.add(p);
           }
           for (const entry of await staticCache.keys()) {
@@ -487,12 +549,14 @@ async function syncRuneCache(message, sourceClient) {
       }
 
       await writeRuneMeta(runeCache, meta);
-      await pruneRuneCacheKeys(runeCache, keepHashes);
+      const pruneKeep = new Set(keepHashes);
+      for (const h of await offlineShellBundleHashes()) pruneKeep.add(h);
+      await pruneRuneCacheKeys(runeCache, pruneKeep);
 
-      const allKeptHaveSharedSets = [...keepHashes].every(h => Array.isArray(meta.sharedByHash[h]));
+      const allKeptHaveSharedSets = [...pruneKeep].every(h => Array.isArray(meta.sharedByHash[h]));
       if (allKeptHaveSharedSets) {
         const referencedShared = new Set();
-        for (const h of keepHashes) {
+        for (const h of pruneKeep) {
           for (const p of meta.sharedByHash[h]) referencedShared.add(p);
         }
         for (const entry of await staticCache.keys()) {
@@ -507,6 +571,74 @@ async function syncRuneCache(message, sourceClient) {
       // Cache Storage failure must never destabilize the worker.
     }
   });
+}
+
+function isCacheableBootGuardResponse(response) {
+  if (!response || !response.ok || response.status !== 200) return false;
+  if (response.type !== 'basic' || response.redirected) return false;
+  const contentType = (response.headers?.get?.('Content-Type') || '').toLowerCase();
+  return contentType.includes('javascript');
+}
+
+async function bootGuardAsset(request, event) {
+  const cacheKey = self.location.origin + BOOT_GUARD_PATH;
+  const fallback = async otherwise => {
+    try {
+      const staticCache = await caches.open(STATIC_CACHE);
+      const hit = await staticCache.match(cacheKey, {ignoreVary: true});
+      if (hit) return hit;
+    } catch {
+      // Ignore Cache Storage errors.
+    }
+    return otherwise;
+  };
+  let response;
+  try {
+    response = await fetch(request);
+  } catch {
+    return fallback(Response.error());
+  }
+  if (failed(response)) return fallback(response);
+  if (isCacheableBootGuardResponse(response)) {
+    const copy = response.clone();
+    event.waitUntil((async () => {
+      try {
+        const staticCache = await caches.open(STATIC_CACHE);
+        await staticCache.put(cacheKey, copy);
+      } catch {
+        // Ignore Cache Storage errors.
+      }
+    })());
+  }
+  return response;
+}
+
+async function warmBootGuard() {
+  const cacheKey = self.location.origin + BOOT_GUARD_PATH;
+  try {
+    const staticCache = await caches.open(STATIC_CACHE);
+    const response = await fetch(cacheKey, {credentials: 'same-origin', redirect: 'manual', cache: 'no-store'});
+    if (isCacheableBootGuardResponse(response)) {
+      await staticCache.put(cacheKey, response);
+    }
+  } catch {
+    // Non-fatal: boot-guard.js is also cached on live fetches.
+  }
+}
+
+// Immediately clears stale offline caches when a foreground response names a different account owner,
+// closing any cross-account offline read window before a deferred refresh runs.
+async function reconcileOwner(response) {
+  const responseOwner = response?.headers?.get?.('X-GoodMorning-Owner');
+  if (!responseOwner) return;
+  try {
+    const names = (await caches.keys()).filter(key => key.startsWith(PREFIX));
+    if (names.some(name => name !== PREFIX + responseOwner)) {
+      await forgetAll();
+    }
+  } catch {
+    // Ignore Cache Storage errors.
+  }
 }
 
 // Cache-first storage for immutable bundle and shared/static assets. Direct fetches NEVER
@@ -676,7 +808,8 @@ async function sanitizeBootstrapResponse(response, owner) {
   const payload = await readJsonEntry(response);
   if (!payload || typeof payload !== 'object') return null;
   // Never store a live session CSRF token inside offline Cache Storage.
-  const sanitized = {...payload, csrf: null};
+  // Empty string matches gm_core::bootstrap::BootstrapResponse (`pub csrf: String`).
+  const sanitized = {...payload, csrf: ''};
   const extra = {};
   const etag = response.headers?.get?.('ETag');
   if (etag) extra.ETag = etag;
@@ -689,7 +822,7 @@ async function refresh() {
   const stale = () => generation !== started;
   let cache = await kept();
   let owner = null;
-  const keptKinds = new Set();
+  const refreshShellKinds = new Set();
 
   for (let i = 0; i < OFFLINE_APIS.length; i++) {
     const apiPath = OFFLINE_APIS[i];
@@ -703,6 +836,7 @@ async function refresh() {
     if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) return forgetAll();
     const responseOwner = response.headers?.get?.('X-GoodMorning-Owner');
     if (!responseOwner || stale()) return;  // Maintenance or an outage: keep what this device has.
+    if (owner && responseOwner !== owner) return forgetAll();
     owner = responseOwner;
     await forget(PREFIX + owner);
     if (stale()) return;
@@ -717,26 +851,31 @@ async function refresh() {
         await caches.delete(PREFIX + owner);
         return;
       }
-      keptKinds.add(kind);
+      refreshShellKinds.add(kind);
     } else if (response.status === 304) {
-      if (copy) keptKinds.add(kind);
+      if (copy) refreshShellKinds.add(kind);
     } else if (response.status === 404) {
       await cache.delete(apiPath);  // No saved edition this week.
       await cache.delete(`/offline/${kind}`);
     }
+    // Any other status (e.g. preflight HTTP 503): preserve both cached JSON and cached shell untouched.
   }
 
   if (!cache || !owner || stale()) return;
 
-  // Cache the read-only Rune SPA offline shells (which carry zero CSRF tokens) for available editions.
+  // Refresh the read-only Rune SPA offline shells (which carry zero CSRF tokens) for 200/304 editions.
+  // Never delete a shell whose cached JSON snapshot is preserved (e.g. during preflight HTTP 503).
   for (const kind of OFFLINE_KINDS) {
     const shellPath = `/offline/${kind}`;
-    if (!keptKinds.has(kind)) {
-      await cache.delete(shellPath);
+    if (!refreshShellKinds.has(kind)) {
+      const hasJson = await cache.match(`/api/offline/${kind}`, {ignoreVary: true});
+      if (!hasJson) await cache.delete(shellPath);
       continue;
     }
     const shellRes = await fetch(shellPath, {cache: 'no-store', redirect: 'manual'});
     if (shellRes.type === 'opaqueredirect' || shellRes.status === 401 || shellRes.status === 403) return forgetAll();
+    const shellOwner = shellRes.headers?.get?.('X-GoodMorning-Owner');
+    if (shellOwner && shellOwner !== owner) return forgetAll();
     if (stale()) {
       await caches.delete(PREFIX + owner);
       return;
@@ -751,19 +890,20 @@ async function refresh() {
     }
   }
 
-  // Refresh sanitized `/api/ui/bootstrap` (CSRF stripped) for offline appearance/language metadata.
+  // Refresh sanitized `/api/ui/bootstrap` (CSRF set to '') for offline appearance/language metadata.
   const existingBootstrap = await cache.match(BOOTSTRAP_API, {ignoreVary: true});
   const bootEtag = existingBootstrap?.headers?.get?.('ETag');
   const bootHeaders = {Accept: 'application/json'};
   if (bootEtag) bootHeaders['If-None-Match'] = bootEtag;
   const bootRes = await fetch(BOOTSTRAP_API, {cache: 'no-store', redirect: 'manual', headers: bootHeaders});
   if (bootRes.type === 'opaqueredirect' || bootRes.status === 401 || bootRes.status === 403) return forgetAll();
+  const bootOwner = bootRes.headers?.get?.('X-GoodMorning-Owner');
+  if (bootOwner && bootOwner !== owner) return forgetAll();
   if (stale()) {
     await caches.delete(PREFIX + owner);
     return;
   }
-  const bootOwner = bootRes.headers?.get?.('X-GoodMorning-Owner');
-  if (bootRes.status === 200 && (!bootOwner || bootOwner === owner)) {
+  if (bootRes.status === 200) {
     const cleanBoot = await sanitizeBootstrapResponse(bootRes, owner);
     if (cleanBoot && !stale()) {
       await cache.put(BOOTSTRAP_API, cleanBoot);
@@ -774,12 +914,14 @@ async function refresh() {
     }
   }
 
-  if (!stale()) await keepMedia(cache, stale);
+  if (!stale()) await keepMedia(cache, owner, stale);
+  if (!stale()) await warmBootGuard();
+  if (!stale()) await pruneRuneAfterOfflineRefresh();
 }
 
 // Keeps exactly the `/media/*` (and custom avatar) images referenced by the cached JSON snapshots
 // and prunes unreferenced media entries from the owner cache.
-async function keepMedia(cache, stale) {
+async function keepMedia(cache, owner, stale) {
   const media = new Set();
   for (const path of [...OFFLINE_APIS, BOOTSTRAP_API]) {
     const entry = await cache.match(path, {ignoreVary: true});
@@ -794,8 +936,21 @@ async function keepMedia(cache, stale) {
   await runBounded(media, WARM_CONCURRENCY, async pathname => {
     if (stale() || await cache.match(pathname, {ignoreVary: true})) return;
     try {
-      const response = await fetch(pathname, {credentials: 'same-origin'});
-      if (response.ok && !stale()) await cache.put(pathname, response);
+      const response = await fetch(pathname, {credentials: 'same-origin', redirect: 'manual', cache: 'no-store'});
+      if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) {
+        await forgetAll();
+        return;
+      }
+      const mediaOwner = response.headers?.get?.('X-GoodMorning-Owner');
+      if (mediaOwner && mediaOwner !== owner) {
+        await forgetAll();
+        return;
+      }
+      const contentType = (response.headers?.get?.('Content-Type') || '').toLowerCase();
+      if (response.status === 200 && contentType.startsWith('image/') && !stale()) {
+        await cache.put(pathname, response);
+        if (stale()) await caches.delete(PREFIX + owner);
+      }
     } catch {
       // Individual media caching failures never abort other offline assets.
     }

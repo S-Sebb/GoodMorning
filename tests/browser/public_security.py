@@ -339,11 +339,20 @@ def run(root, origin):
             )
             assert json.loads(night.call("/api/language")[2])["language"] == selected
             if selected == "zh-CN":
-                assert "网站语言".encode() in secretary.call("/chat")[2]
-                page = client.call("/")[2]
+                chat_shell = secretary.call("/chat")[2]
+                home_shell = client.call("/")[2]
+                for shell in (chat_shell, home_shell):
+                    assert b'lang="zh-CN"' in shell
+                    assert "正在加载 GoodMorning…".encode() in shell
                 assert (
-                    "查看已保存的数据".encode() in page
-                    and b"Synthetic security fixture" in page
+                    json.loads(secretary.call("/api/ui/bootstrap?page=chat")[2])[
+                        "language"
+                    ]
+                    == "zh-CN"
+                )
+                assert (
+                    b"Synthetic security fixture"
+                    in client.call(f"/api/edition/{day}/gm?format=json")[2]
                 )
             assert client.call("/api/language", {"language": "zh-TW"})[0] == 400
             assert (

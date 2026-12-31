@@ -505,8 +505,40 @@ function runHarness(opts = {}) {
             self.assertIn(b"Rune shell", body)
             self.assertIn(b'name="briefing-csrf" content=""', body)
         with urlopen(base + "/api/offline/gm") as resp:
+            gm_owner = resp.headers.get("X-GoodMorning-Owner")
+            self.assertTrue(gm_owner)
             payload = json.loads(resp.read())
             self.assertTrue(payload["offline"])
+
+        # Single-edition install: missing /api/offline/gn returns 404 WITH matching X-GoodMorning-Owner
+        # so sw.js completes refresh() for the existing edition instead of aborting.
+        with self.assertRaises(HTTPError) as missing_err:
+            urlopen(base + "/api/offline/gn")
+        self.assertEqual(missing_err.exception.code, 404)
+        self.assertEqual(
+            missing_err.exception.headers.get("X-GoodMorning-Owner"), gm_owner
+        )
+        missing_err.exception.close()
+
+        # Gateway also preserves X-GoodMorning-Owner on 404 from /api/offline/gn and on Rune shell navigations.
+        self.permanent()
+        orig_proxy = self.gateway.proxy
+        self.gateway.proxy = lambda user, *args: (
+            404,
+            {"Content-Type": "application/json"},
+            b'{"error":"No saved offline briefing"}',
+        )
+        try:
+            st404, hdr404, _ = self.request("/api/offline/gn")
+            self.assertEqual(st404, 404)
+            self.assertTrue(hdr404.get("X-GoodMorning-Owner"))
+        finally:
+            self.gateway.proxy = orig_proxy
+        st_nav, hdr_nav, _ = self.request("/gm")
+        self.assertEqual(st_nav, 200)
+        self.assertEqual(
+            hdr_nav.get("X-GoodMorning-Owner"), hdr404.get("X-GoodMorning-Owner")
+        )
 
         # Missing dist returns HTTP 503 (never falls back to legacy HTML).
         with patch.dict(

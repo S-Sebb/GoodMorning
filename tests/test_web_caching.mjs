@@ -119,6 +119,7 @@ function createSwHarness({
       for (const [k, v] of Object.entries(init.headers || {})) {
         hdrs.set(k.toLowerCase(), String(v));
       }
+      this._hdrs = hdrs;
       this.body = body;
       this.status = init.status ?? 200;
       this.ok = this.status >= 200 && this.status < 300;
@@ -133,7 +134,10 @@ function createSwHarness({
       return JSON.parse(String(this.body ?? '{}'));
     }
     clone() {
-      return new MockResponse(this.body, { status: this.status });
+      return new MockResponse(this.body, {
+        status: this.status,
+        headers: Object.fromEntries(this._hdrs),
+      });
     }
     static error() {
       return { status: 0, ok: false, type: 'error' };
@@ -162,10 +166,10 @@ function createSwHarness({
     },
     setTimeout,
     clearTimeout,
-    fetch: async (req) => {
+    fetch: async (req, init) => {
       const url = typeof req === 'string' ? req : req.url;
       fetchedUrls.push(url);
-      if (customFetch) return customFetch(url, makeMockResponse);
+      if (customFetch) return customFetch(url, makeMockResponse, init);
       return makeMockResponse(url, `net:${url}`);
     },
   };
@@ -1791,7 +1795,7 @@ test('SW Rune offline refresh caches /api/offline JSON, Rune offline shells, san
   assert.ok(ownerStore.has('/api/ui/bootstrap'), 'Caches /api/ui/bootstrap');
   assert.ok(ownerStore.has(mediaPath), 'Caches referenced /media/* image');
   const cachedBoot = await ownerStore.get('/api/ui/bootstrap').json();
-  assert.equal(cachedBoot.csrf, null, 'CSRF token must be stripped from cached bootstrap');
+  assert.equal(cachedBoot.csrf, '', 'CSRF token must be empty string in cached bootstrap (gm_core serde compat)');
 
   // Offline navigation to /offline/gm serves cached Rune shell; /gm redirects to /offline/gm;
   // /api/offline/gm and /media/* serve straight from owner cache.
@@ -1808,4 +1812,304 @@ test('SW Rune offline refresh caches /api/offline JSON, Rune offline shells, san
   const mediaHit = await sw2.dispatchFetch(mediaPath, { destination: 'image' });
   assert.equal(mediaHit.status, 200);
   assert.equal(await mediaHit.text(), 'WEBP-BYTES');
+});
+
+test('SW keepMedia blocks opaqueredirect, 401/403, mismatched owner, and non-image HTML responses', async () => {
+  const mediaPath = `/media/${'e'.repeat(64)}.webp`;
+  const runMediaCase = async (mediaResponder) => {
+    const fetchCalls = [];
+    const sw = createSwHarness({
+      clientsList: [{ id: 'tab-1' }],
+      customFetch: async (url, makeResp, init) => {
+        const pathname = new URL(url, 'https://gm.example.test').pathname;
+        fetchCalls.push({ pathname, init: init || {} });
+        if (pathname === '/password') {
+          return makeResp(url, '<html>pw</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+        if (pathname === '/api/offline/gm') {
+          return makeResp(
+            url,
+            JSON.stringify({ kind: 'gm', timezone: 'UTC', sections: [{ blocks: [{ image: { src: mediaPath } }] }] }),
+            { status: 200, headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-a' } },
+          );
+        }
+        if (pathname === '/api/offline/gn') {
+          return makeResp(url, '{}', { status: 404, headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-a' } });
+        }
+        if (pathname === '/offline/gm') {
+          return makeResp(url, '<!doctype html><html data-gm-rune-shell="1"></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html', 'x-goodmorning-owner': 'owner-a' },
+          });
+        }
+        if (pathname === '/api/ui/bootstrap') {
+          return makeResp(url, JSON.stringify({ csrf: 'live-csrf' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-a' },
+          });
+        }
+        if (pathname === mediaPath) {
+          return mediaResponder(url, makeResp);
+        }
+        return makeResp(url, '/* boot-guard */', { status: 200, headers: { 'content-type': 'application/javascript' } });
+      },
+    });
+    await sw.dispatchFetch('/password', { mode: 'navigate' });
+    return { sw, fetchCalls };
+  };
+
+  // 1. opaqueredirect (e.g. expired session redirect to /login) must abort and purge offline cache.
+  const redir = await runMediaCase((url, makeResp) =>
+    makeResp(url, '<html data-csrf="secret-login-csrf"></html>', { status: 0, type: 'opaqueredirect', headers: { 'content-type': 'text/html' } }),
+  );
+  const mediaCall = redir.fetchCalls.find((c) => c.pathname === mediaPath);
+  assert.equal(mediaCall.init.redirect, 'manual', 'keepMedia must use redirect: manual');
+  assert.equal(mediaCall.init.cache, 'no-store', 'keepMedia must use cache: no-store');
+  assert.ok(!redir.sw.stores.has('offline-owner-a'), 'opaqueredirect on media must purge offline cache');
+
+  // 2. 401 and 403 on media must purge offline cache.
+  for (const status of [401, 403]) {
+    const authLoss = await runMediaCase((url, makeResp) =>
+      makeResp(url, 'unauthorized', { status, headers: { 'content-type': 'text/plain' } }),
+    );
+    assert.ok(!authLoss.sw.stores.has('offline-owner-a'), `HTTP ${status} on media must purge offline cache`);
+  }
+
+  // 3. Mismatched X-GoodMorning-Owner on media must purge offline cache.
+  const wrongOwner = await runMediaCase((url, makeResp) =>
+    makeResp(url, 'WEBP', { status: 200, headers: { 'content-type': 'image/webp', 'x-goodmorning-owner': 'owner-b' } }),
+  );
+  assert.ok(!wrongOwner.sw.stores.has('offline-owner-a'), 'Mismatched owner on media must purge offline cache');
+
+  // 4. 200 text/html (non-image payload) must never be cached under the media URL.
+  const htmlMedia = await runMediaCase((url, makeResp) =>
+    makeResp(url, '<html>login csrf</html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+  );
+  const store = htmlMedia.sw.stores.get('offline-owner-a');
+  assert.ok(store, 'Non-image 200 leaves existing owner cache intact but refuses to store HTML');
+  assert.ok(!store.has(mediaPath), 'Non-image text/html must never enter media cache');
+});
+
+test('SW immediately reconciles owner on foreground responses and purges on mid-refresh owner mismatch', async () => {
+  // 1. Pre-existing offline-alice cache must be purged IMMEDIATELY when Bob receives a foreground response,
+  // before any 3s deferred refresh fires, so an immediate offline fallback never leaks Alice's data.
+  let bobOffline = false;
+  const stores = new Map([
+    [
+      'offline-alice',
+      new Map([
+        [
+          '/api/offline/gm',
+          {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'application/json']]),
+            text: async () => JSON.stringify({ kind: 'gm', greeting: 'Alice private', timezone: 'UTC' }),
+            json: async () => ({ kind: 'gm', greeting: 'Alice private', timezone: 'UTC' }),
+          },
+        ],
+        [
+          '/offline/gm',
+          {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'text/html']]),
+            text: async () => '<!doctype html><html data-gm-rune-shell="1"></html>',
+          },
+        ],
+        [
+          '/api/ui/bootstrap',
+          {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'application/json']]),
+            text: async () => JSON.stringify({ csrf: '', owner: { username: 'alice' } }),
+            json: async () => ({ csrf: '', owner: { username: 'alice' } }),
+          },
+        ],
+      ]),
+    ],
+  ]);
+  const sw = createSwHarness({
+    stores,
+    customFetch: async (url, makeResp) => {
+      if (bobOffline) throw new Error('Network offline');
+      const pathname = new URL(url, 'https://gm.example.test').pathname;
+      if (pathname === '/api/ui/bootstrap') {
+        return makeResp(url, JSON.stringify({ csrf: 'bob-csrf', owner: { username: 'bob' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'bob' },
+        });
+      }
+      return makeResp(url, '<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html', 'x-goodmorning-owner': 'bob' },
+      });
+    },
+  });
+
+  // Foreground bootstrap response for Bob immediately purges Alice's offline cache.
+  const bootResp = await sw.dispatchFetch('/api/ui/bootstrap?page=gm');
+  assert.equal(bootResp.status, 200);
+  assert.ok(!stores.has('offline-alice'), 'Foreground response for Bob must immediately purge offline-alice');
+
+  // Connection drops immediately before deferred refresh: Bob gets network error, NEVER Alice's cached data.
+  bobOffline = true;
+  const fallbackApi = await sw.dispatchFetch('/api/offline/gm');
+  assert.equal(fallbackApi.type, 'error', 'Bob offline fallback must not receive Alice data');
+  const fallbackNav = await sw.dispatchFetch('/gm', { mode: 'navigate' });
+  assert.equal(fallbackNav.type, 'error', 'Bob offline navigate must not receive Alice shell');
+
+  // 2. Mid-refresh owner mismatch (e.g. /api/offline/gm -> alice, /api/ui/bootstrap -> bob) purges everything.
+  const swMismatch = createSwHarness({
+    clientsList: [{ id: 'tab-1' }],
+    customFetch: async (url, makeResp) => {
+      const pathname = new URL(url, 'https://gm.example.test').pathname;
+      if (pathname === '/password') {
+        return makeResp(url, '<html>pw</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (pathname === '/api/offline/gm') {
+        return makeResp(url, JSON.stringify({ kind: 'gm', timezone: 'UTC' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'alice' },
+        });
+      }
+      if (pathname === '/api/offline/gn') {
+        return makeResp(url, '{}', {
+          status: 404,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'alice' },
+        });
+      }
+      if (pathname === '/offline/gm') {
+        return makeResp(url, '<!doctype html><html data-gm-rune-shell="1"></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html', 'x-goodmorning-owner': 'alice' },
+        });
+      }
+      if (pathname === '/api/ui/bootstrap') {
+        return makeResp(url, JSON.stringify({ csrf: 'bob-csrf' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'bob' },
+        });
+      }
+      return makeResp(url, 'ok', { status: 200 });
+    },
+  });
+  await swMismatch.dispatchFetch('/password', { mode: 'navigate' });
+  assert.ok(!swMismatch.stores.has('offline-alice'), 'Mid-refresh owner mismatch must purge offline-alice');
+  assert.ok(!swMismatch.stores.has('offline-bob'), 'Mid-refresh owner mismatch must not leave partial offline-bob');
+});
+
+test('SW preserves cached offline shell on preflight 503, caches boot-guard.js, and keeps bundle hash referenced by offline shell until refresh updates it', async () => {
+  const oldHash = '1111111111111111';
+  const newHash = '2222222222222222';
+  let gmStatus = 200;
+  let activeShellHash = oldHash;
+  let offline = false;
+
+  const sw = createSwHarness({
+    clientsList: [{ id: 'tab-1' }],
+    customFetch: async (url, makeResp) => {
+      if (offline) throw new Error('Network offline');
+      const pathname = new URL(url, 'https://gm.example.test').pathname;
+      if (pathname === '/password') {
+        return makeResp(url, '<html>pw</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (pathname === '/api/offline/gm') {
+        if (gmStatus === 503) {
+          return makeResp(url, JSON.stringify({ error: 'Checking briefing' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-1' },
+          });
+        }
+        return makeResp(url, JSON.stringify({ kind: 'gm', timezone: 'UTC' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-1', etag: '"gm-1"' },
+        });
+      }
+      if (pathname === '/api/offline/gn') {
+        return makeResp(url, JSON.stringify({ error: 'No saved offline briefing' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-1' },
+        });
+      }
+      if (pathname === '/offline/gm') {
+        return makeResp(
+          url,
+          `<!doctype html><html data-gm-rune-shell="1"><meta name="gm-bundle-hash" content="${activeShellHash}" /><script type="module" src="/rune-app/${activeShellHash}/gm_web_bridge.js"></script></html>`,
+          { status: 200, headers: { 'content-type': 'text/html', 'x-goodmorning-owner': 'owner-1' } },
+        );
+      }
+      if (pathname === '/api/ui/bootstrap') {
+        return makeResp(url, JSON.stringify({ csrf: 'secret', language: 'en' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-1', etag: '"b-1"' },
+        });
+      }
+      if (pathname === '/rune-app/boot-guard.js') {
+        return makeResp(url, 'window.__gmBootGuard = true;', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-cache' },
+        });
+      }
+      if (pathname.startsWith('/rune-app/')) {
+        return makeResp(url, 'WASM-OR-JS', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript', 'cache-control': 'public, max-age=31536000, immutable' },
+        });
+      }
+      return makeResp(url, 'ok', { status: 200 });
+    },
+  });
+
+  // 1. Warm oldHash bundle, then run initial single-edition refresh (GM 200, GN owner-tagged 404).
+  await sw.dispatchMessage(
+    { type: 'sync-rune-cache', bundleHash: oldHash, precacheUrls: [`/rune-app/${oldHash}/gm_web_bridge.js`] },
+    { id: 'tab-1' },
+  );
+  await sw.dispatchFetch('/password', { mode: 'navigate' });
+  const ownerStore = sw.stores.get('offline-owner-1');
+  assert.ok(ownerStore.has('/api/offline/gm'), 'Single-edition refresh caches GM JSON');
+  assert.ok(ownerStore.has('/offline/gm'), 'Single-edition refresh caches GM shell');
+  assert.ok(!ownerStore.has('/api/offline/gn'), '404 GN is not cached');
+  assert.ok(
+    sw.stores.get('static-assets-v1').has('https://gm.example.test/rune-app/boot-guard.js'),
+    'boot-guard.js is cached in static-assets-v1 for clean offline boots',
+  );
+
+  // 2. Owner-tagged 503 (briefing preflight) must preserve BOTH /api/offline/gm JSON AND /offline/gm shell.
+  gmStatus = 503;
+  await sw.dispatchFetch('/password', { mode: 'navigate' });
+  assert.ok(ownerStore.has('/api/offline/gm'), 'Preflight 503 must preserve cached GM JSON');
+  assert.ok(ownerStore.has('/offline/gm'), 'Preflight 503 must preserve cached GM shell');
+
+  // 3. Deploy rolls to newHash; sync-rune-cache on single tab must NOT prune oldHash while /offline/gm still references oldHash.
+  await sw.dispatchMessage(
+    { type: 'sync-rune-cache', bundleHash: newHash, precacheUrls: [`/rune-app/${newHash}/gm_web_bridge.js`] },
+    { id: 'tab-1' },
+  );
+  const runeStore = sw.stores.get('rune-app-v1');
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${oldHash}/gm_web_bridge.js`),
+    'Previous bundle hash referenced by cached /offline/gm shell must survive until refresh() updates the shell',
+  );
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${newHash}/gm_web_bridge.js`),
+    'New bundle hash is cached',
+  );
+
+  // 4. Once refresh() updates /offline/gm to newHash, oldHash is pruned automatically.
+  gmStatus = 200;
+  activeShellHash = newHash;
+  await sw.dispatchFetch('/password', { mode: 'navigate' });
+  assert.ok(
+    !runeStore.has(`https://gm.example.test/rune-app/${oldHash}/gm_web_bridge.js`),
+    'Old bundle hash is pruned once /offline/gm shell moves to newHash',
+  );
+
+  // 5. Offline fetch for /rune-app/boot-guard.js serves cached script without error.
+  offline = true;
+  const guardResp = await sw.dispatchFetch('/rune-app/boot-guard.js', { destination: 'script' });
+  assert.equal(guardResp.status, 200);
+  assert.equal(await guardResp.text(), 'window.__gmBootGuard = true;');
 });

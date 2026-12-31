@@ -1878,10 +1878,6 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 data = json.dumps(data).encode()
             if content_type.startswith("text/html"):
                 compress = False
-            # Unsent attachment previews are local blob: images on /chat and in the desk pages' quick chat.
-            previews = content_type.startswith("text/html") and (
-                urlsplit(self.path).path == "/chat" or b'id="quick-chat"' in data
-            )
             if etag is not None:
                 tag = etag
             elif weak_etag:
@@ -1974,19 +1970,25 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 else "no-referrer",
             )
             # Desk icons are data: URIs inside the stylesheets, as behind the gateway.
-            image_sources = "'self' blob: data:" if previews else "'self' data:"
             self.send_header(
                 "Content-Security-Policy",
                 csp
-                or f"default-src 'none'; style-src 'self'; script-src 'self'; img-src {image_sources}; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                or "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             )
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
 
         def respond_offline_json(self, kind):
-            snapshot_data = ui_json.offline_json(app, kind)
             owner = ui_json.local_owner_tag(app.runtime)
+            try:
+                snapshot_data = ui_json.offline_json(app, kind)
+            except ValueError:
+                return self.respond(
+                    {"error": "No saved offline briefing"},
+                    404,
+                    owner=owner,
+                )
             if snapshot_data is None:
                 return self.respond(
                     {"error": "This briefing is being checked; try again shortly."},
@@ -2088,6 +2090,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         ),
                         content_type="text/html; charset=utf-8",
                         vary="Accept-Encoding, Cookie",
+                        owner=ui_json.local_owner_tag(app.runtime),
                         csp=rune_app.RUNE_SHELL_CSP,
                         extra_headers=(
                             {rune_app.RUNE_SHELL_HEADER: "1"} if gateway_key else None
