@@ -13,8 +13,6 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class WebActivityTest {
@@ -43,41 +41,6 @@ public class WebActivityTest {
         assertEquals(Collections.singletonList("content://doc/1"),
                 WebActivity.selectPicked(Collections.singletonList(null), "content://doc/1", false));
         assertEquals(Collections.emptyList(), WebActivity.selectPicked(null, null, true));
-    }
-
-    @Test
-    public void normalizesAcceptTypesAndChoosesPrimaryMimeType() {
-        Map<String, String> extMap = new HashMap<>();
-        extMap.put("png", "image/png");
-        extMap.put("jpg", "image/jpeg");
-
-        // Unrestricted chat file inputs (<input type="file" multiple>).
-        assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(null, extMap::get));
-        assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(new String[] {""}, extMap::get));
-        assertEquals("*/*", WebActivity.primaryMimeType(new String[0]));
-
-        // Avatar upload (<input type="file" accept="image/png,image/jpeg,image/webp">).
-        String[] avatar = WebActivity.normalizeAcceptTypes(
-                new String[] {"image/png", "image/jpeg", "image/webp"}, extMap::get);
-        assertArrayEquals(new String[] {"image/png", "image/jpeg", "image/webp"}, avatar);
-        assertEquals("image/*", WebActivity.primaryMimeType(avatar));
-
-        // Comma-separated string and file extensions.
-        String[] fromComma = WebActivity.normalizeAcceptTypes(new String[] {" .PNG , .jpg "}, extMap::get);
-        assertArrayEquals(new String[] {"image/png", "image/jpeg"}, fromComma);
-        assertEquals("image/*", WebActivity.primaryMimeType(fromComma));
-
-        // Mixed major types use */* as the primary type with EXTRA_MIME_TYPES carrying both.
-        String[] mixed = WebActivity.normalizeAcceptTypes(new String[] {"image/png", "application/pdf"}, extMap::get);
-        assertArrayEquals(new String[] {"image/png", "application/pdf"}, mixed);
-        assertEquals("*/*", WebActivity.primaryMimeType(mixed));
-
-        // Single MIME type uses itself directly.
-        assertEquals("application/pdf", WebActivity.primaryMimeType(new String[] {"application/pdf"}));
-
-        // Unknown extension or */* falls back to unrestricted */* so valid files are never hidden.
-        assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(new String[] {".unknown"}, extMap::get));
-        assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(new String[] {"image/png", "*/*"}, extMap::get));
     }
 
     @Test

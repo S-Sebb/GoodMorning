@@ -22,7 +22,6 @@ Usage:
   python scripts/goodmorning.py state --mark-gm|--mark-gn --session NAME --browser-job JOB --answer-file P
     (called by a browser job's finish, not by agents)
   python scripts/goodmorning.py state --rebuild [--json]
-  python scripts/goodmorning.py state --tokens PATH
 
 Config: CLI flags > env (SECRETARY_DIR) > defaults. Stdlib only.
 Dates: --today YYYY-MM-DD overrides "today" (tests, backfill).
@@ -841,25 +840,6 @@ def command_error(code: str, message: str, exit_code: int, as_json: bool) -> int
     return exit_code
 
 
-def cmd_tokens(path: str, as_json: bool = False) -> int:
-    st = stat_answer(path)
-    if st is None:
-        return command_error("answer_unreadable", "cannot read answer file", 1, as_json)
-    if as_json:
-        print(json.dumps(st, separators=(",", ":")))
-        return 0
-    print(
-        f"{path}: {st['chars']} chars, {st['bytes']} bytes, "
-        f"{st['lines']} lines, ~{st['tokens_est']} tokens (chars/4 heuristic), "
-        f"sha {st['sha1']}"
-    )
-    print(
-        "policy: --check + daily file are the cheap default read; "
-        "open this snapshot only on explicit need, never bulk-read."
-    )
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     try:
         return run(argv)
@@ -910,7 +890,6 @@ def run(argv: list[str] | None = None) -> int:
     g.add_argument("--mark-gm", action="store_true")
     g.add_argument("--mark-gn", action="store_true")
     g.add_argument("--rebuild", action="store_true")
-    g.add_argument("--tokens", default=None, metavar="PATH")
     ap.add_argument("--session", default="", help="session name for --mark-*")
     answers = ap.add_mutually_exclusive_group()
     answers.add_argument("--answer-file", default=None)
@@ -923,9 +902,6 @@ def run(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.browser_job and not (args.mark_gm or args.mark_gn):
         ap.error("--browser-job applies only to --mark-gm/--mark-gn")
-
-    if args.tokens is not None:
-        return cmd_tokens(args.tokens, args.json)
 
     secretary_dir = find_secretary_dir(args.secretary_dir)
     if not 1 <= args.limit <= 30 or args.offset < 0:

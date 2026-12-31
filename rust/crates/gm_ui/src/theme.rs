@@ -132,10 +132,7 @@ pub const fn serif_font_stack(locale: Locale) -> Family {
         Locale::Zh => FAMILY_SERIF_ZH,
     }
 }
-pub const FAMILY_PIXELIFY: Family = Family::Named("Pixelify Sans");
-pub const FAMILY_SILKSCREEN: Family = Family::Named("Silkscreen");
 pub const FAMILY_JERSEY10: Family = Family::Named("Jersey 10");
-pub const FAMILY_PIXEL_ZH: Family = Family::Named("Fusion Pixel 12px Prop zh-Hans");
 /// Pixel `zh-CN` control stack for `12pt` labels. `Fusion Pixel` carries CJK only, and a pixel
 /// Latin face is unreadable at this size, so Latin and numerals (`72%`, `15:00`) use the body sans.
 pub const FAMILY_PIXEL_ZH_MIXED: Family =

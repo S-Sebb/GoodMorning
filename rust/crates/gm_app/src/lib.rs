@@ -9,7 +9,7 @@ pub mod shell;
 pub mod state;
 pub mod views;
 
-use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind};
+use gm_core::appearance::{Appearance, DayScheme, Locale, NightScheme, StyleKind};
 use gm_core::i18n::Translator;
 use gm_ui::assets::{self, AssetRegistry};
 use gm_ui::theme::{
@@ -146,14 +146,4 @@ pub fn build_app_spec(
 /// Standalone view helper matching `AppSpec` signature.
 pub fn view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -> El {
     app_view(state, cx)
-}
-
-/// Returns the default edition kind (`Gm` or `Gn`) for a given night flag.
-#[inline]
-pub const fn edition_for_night(is_night: bool) -> EditionKind {
-    if is_night {
-        EditionKind::Gn
-    } else {
-        EditionKind::Gm
-    }
 }

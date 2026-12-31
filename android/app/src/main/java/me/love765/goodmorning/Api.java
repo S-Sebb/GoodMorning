@@ -257,11 +257,6 @@ final class Api {
         return request(context, "GET", "/api/app/sync?after=" + after, null, "X-GoodMorning-App", token, "X-GoodMorning-Notify", "app");
     }
 
-    /** A sign-in cookie for the app's WebView, for a phone whose sign-in stayed in Chrome. */
-    static JSONObject signin(Context context, String token) throws IOException, JSONException {
-        return request(context, "POST", "/api/app/signin", new JSONObject(), "X-GoodMorning-App", token);
-    }
-
     /** The account's uploaded portrait, as PNG bytes. */
     static byte[] portrait(Context context, String token, String path) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(Server.get(context) + "/api/app/avatar?path="

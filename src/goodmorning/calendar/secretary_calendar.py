@@ -194,7 +194,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--db", default=None, help="SQLite path; default secretary/calendar.sqlite"
     )
-    ap.add_argument("--no-custom", action="store_true")
     ap.add_argument("--json", action="store_true", help="compact JSON output")
     ap.add_argument(
         "--details",
@@ -400,7 +399,6 @@ def main(argv: list[str] | None = None) -> int:
             day_start,
             window_end,
             args.source,
-            args.no_custom,
             args.limit,
             args.offset,
             args.details,

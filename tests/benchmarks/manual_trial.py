@@ -206,23 +206,27 @@ def main():
         finally:
             inbox.close()
         try:
-            from goodmorning.records.custom_store import CustomStore
+            from goodmorning.records.inbox_store import InboxStore
+            from goodmorning.records.task_store import TaskStore
 
-            store = CustomStore(runtime, write=False)
+            inbox = InboxStore(runtime, write=False)
             try:
+                store = TaskStore(inbox)
                 for rule in store.all():
+                    if rule.get("status") == "cancelled" or not rule.get("repeat"):
+                        continue
                     print(
                         "CUSTOM",
                         rule["id"],
                         "|",
                         rule.get("title"),
                         "|",
-                        json.dumps(rule.get("policy"), ensure_ascii=False),
+                        json.dumps(rule.get("repeat"), ensure_ascii=False),
                     )
             finally:
-                store.close()
+                inbox.close()
         except ValueError as error:
-            print("no custom store:", error)
+            print("no task store:", error)
     elif args.messages:
         with context(lang, selected):
             status = app.chats.status(chat)

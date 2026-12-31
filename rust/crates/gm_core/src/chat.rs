@@ -456,9 +456,6 @@ pub struct ChatRefResponse {
     pub depth: Option<u32>,
 }
 
-/// Alias for chat start / send responses.
-pub type ChatSendResponse = ChatRefResponse;
-
 /// Response for `POST /api/chats/<id>/seen`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSeenResponse {
@@ -550,15 +547,6 @@ pub struct ChatUploadsCheckResponse {
     pub missing: Vec<String>,
     #[serde(default)]
     pub files: Vec<ChatAttachment>,
-}
-
-/// Floating Quick Chat widget configuration (`src/goodmorning/web/quick_chat.py`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuickChatConfig {
-    #[serde(rename = "workspaceScope")]
-    pub workspace_scope: String,
-    #[serde(rename = "maxUploadBytes")]
-    pub max_upload_bytes: u64,
 }
 
 #[cfg(test)]

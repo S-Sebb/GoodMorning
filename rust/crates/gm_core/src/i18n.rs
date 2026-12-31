@@ -157,11 +157,6 @@ impl Translator {
         Self { catalog, patterns }
     }
 
-    /// Builds a translator from an in-memory map.
-    pub fn from_catalog(catalog: BTreeMap<String, String>) -> Self {
-        Self::from_entries(catalog.into_iter().collect())
-    }
-
     /// Returns a lazily initialized singleton loaded from GoodMorning's bundled `translations.json`.
     pub fn embedded() -> &'static Self {
         static INSTANCE: OnceLock<Translator> = OnceLock::new();

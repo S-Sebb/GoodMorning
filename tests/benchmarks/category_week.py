@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from goodmorning.calendar.calendar_store import CalendarStore
-from goodmorning.records.custom_store import CustomStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 
 ZONE = "Europe/London"
@@ -103,27 +102,6 @@ def seed(runtime, monday, language="en"):
         )
     finally:
         calendar.close()
-    habits = CustomStore(runtime, write=True)
-    try:
-        habit = habits.add(
-            {
-                "title": t("Strength training", "力量训练"),
-                "timezone": ZONE,
-                "policy": {
-                    "base": "interval_days",
-                    "interval_days": 2,
-                    "start": day(0),
-                    "anchor": "fixed",
-                    "miss_policy": "chase",
-                    "nightly": "due_only",
-                },
-            },
-            "ses_fixture",
-            "habit",
-            stamp,
-        )["id"]
-    finally:
-        habits.close()
     inbox = InboxStore(runtime, write=True)
     ids = {}
     try:
@@ -138,6 +116,28 @@ def seed(runtime, monday, language="en"):
             ids[key] = (
                 receipt.get("task_id") or receipt.get("draft_id") or receipt["id"]
             )
+
+        habit = inbox.mutate(
+            "add",
+            {
+                "kind": "todo",
+                "raw": t("Strength training", "力量训练"),
+                "task": {
+                    "title": t("Strength training", "力量训练"),
+                    "timezone": ZONE,
+                    "repeat": {
+                        "interval_days": 2,
+                        "start": day(0),
+                        "anchor": "fixed",
+                        "miss_policy": "chase",
+                        "nightly": "due_only",
+                    },
+                },
+            },
+            "ses_fixture",
+            "habit",
+            stamp,
+        )["task_id"]
 
         weekly = lambda wd: {
             "timezone": ZONE,
@@ -492,7 +492,7 @@ def seed(runtime, monday, language="en"):
                     "title": t("Bring gym clothes", "带运动衣服"),
                     "kind": "nudge",
                     "timezone": ZONE,
-                    "when": {"custom_rule_id": habit},
+                    "when": {"planned_task_id": habit},
                 },
             },
             "ses_fixture",

@@ -16,7 +16,7 @@ from support import TEMP_ROOT
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from goodmorning import setup_flow
-from goodmorning.records import custom, daily, inbox, memory, task, workflow
+from goodmorning.records import daily, inbox, memory, task, workflow
 from goodmorning.records.inbox_store import initialize, stamp
 from goodmorning.web import website_settings
 
@@ -101,30 +101,6 @@ class HelperInputTests(unittest.TestCase):
             )
             return self.run_helper(
                 inbox.main, [operation[1], created["id"], *revision], payload
-            )
-        if operation == ["custom", "--add"]:
-            return self.run_helper(custom.main, ["--add"], payload)
-        if operation in (["custom", "--report"], ["custom", "--update"]):
-            created = self.run_helper(
-                custom.main,
-                ["--add"],
-                {
-                    "title": "Stretch",
-                    "timezone": "Europe/London",
-                    "policy": {
-                        "base": "weekdays",
-                        "weekdays": [0],
-                        "start": today,
-                        "anchor": "fixed",
-                        "miss_policy": "fixed",
-                    },
-                },
-            )
-            day = ["--date", today] if operation[1] == "--report" else []
-            return self.run_helper(
-                custom.main,
-                [operation[1], created["id"], "--expect-revision", "1", *day],
-                payload,
             )
         if operation[0] == "memory":
             # Memory writes are revision-checked instead of keyed by session and request.
@@ -243,7 +219,6 @@ class HelperInputTests(unittest.TestCase):
         for main, args in (
             (workflow.main, ["--capture", "todo"]),
             (task.main, ["--add"]),
-            (custom.main, ["--add"]),
             (inbox.main, ["--add"]),
         ):
             with (
@@ -266,7 +241,7 @@ class HelperInputTests(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())["error"], "invalid_input", args)
 
     def test_json_helpers_point_to_the_input_contract(self):
-        for main in (workflow.main, task.main, inbox.main, custom.main):
+        for main in (workflow.main, task.main, inbox.main):
             with (
                 contextlib.redirect_stdout(io.StringIO()) as out,
                 self.assertRaises(SystemExit),

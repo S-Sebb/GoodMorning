@@ -120,7 +120,6 @@ PARTS_OF_DAY = {"morning": 6 * 60, "afternoon": 12 * 60, "evening": 18 * 60}
 def time_of_day(value):
     """A stored time of day if valid, else "" (untimed): "HH:MM" from 00:00 to 23:59 in ASCII digits,
     or a part of day. Readers use it too, so a bad or missing value never breaks a page or the widget."""
-    import re
 
     if isinstance(value, str) and (
         value in PARTS_OF_DAY or re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
@@ -1677,17 +1676,6 @@ class TaskStore:
                 "status": task["status"],
             }
         selection_id = selection["id"]
-        # Deploy-window compat: map pre-migration cuoc_<16hex>_<YYYYMMDD> IDs to the unified occurrence_id.
-        legacy_match = (
-            re.fullmatch(r"cuoc_([0-9a-f]{16})_([0-9]{8})", selection_id)
-            if isinstance(selection_id, str)
-            else None
-        )
-        if legacy_match:
-            hex_id, ymd = legacy_match.groups()
-            legacy_day = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
-            if task["id"] == f"cu_{hex_id}" and legacy_day == day:
-                selection_id = occurrence_id(task["id"], day)
         if selection_id != occ["id"] or occ["status"] == "cancelled":
             raise ValueError(
                 "unknown_occurrence: complete only exact planned occurrences"
