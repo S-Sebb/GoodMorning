@@ -41,6 +41,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from goodmorning.runtime_files import cache_path
 
+from . import news_life
 from .news_cache import MAX_BYTES, Fetcher, NewsCache, SourceUnavailable
 from .news_rank import AI_PATTERN, POLICY, rank_stories, source_genre
 from .news_views import SECTIONS, report_view
@@ -162,6 +163,16 @@ def parse_args(argv=None):
         help="Country ISO code, confirmed during initialization; adds national news.",
     )
     p.add_argument(
+        "--city",
+        default=None,
+        help="Saved user city/location; adds local resident-impacting Life news.",
+    )
+    p.add_argument(
+        "--region",
+        default="",
+        help="Saved user region ('global' or 'mainland-china') for Life news.",
+    )
+    p.add_argument(
         "--sources",
         default=SOURCES_FILE,
         help="Feed config; country feeds can be user-local.",
@@ -232,7 +243,7 @@ def parse_sections(raw):
     parts = [part.strip().lower() for part in raw.split(",")]
     if not parts or any(part not in SECTIONS for part in parts):
         sys.exit(
-            "error: --sections must be a comma-separated subset of ai,major,national"
+            "error: --sections must be a comma-separated subset of ai,major,national,life"
         )
     return tuple(section for section in SECTIONS if section in parts)
 
@@ -320,7 +331,7 @@ def load_sources(path=SOURCES_FILE):
             or not isinstance(feed.get("name"), str)
             or not isinstance(feed.get("url"), str)
             or not canonical_url(feed["url"])
-            or feed.get("section") not in ("ai", "major", "national")
+            or feed.get("section") not in ("ai", "major", "national", "life")
         ):
             raise ValueError("invalid feed entry")
     if not isinstance(cfg.get("domain_lean", {}), dict):
@@ -779,7 +790,7 @@ def bucket(items, source, section, lean, since, until, timezone=dt.UTC):
             {
                 "date": day.isoformat(),
                 "title": title,
-                "source": source,
+                "source": it.get("publisher") or source,
                 "url": url,
                 "lean": lean,
                 "date_basis": it.get("date_basis", "published"),
@@ -820,28 +831,52 @@ def select_stories(stories, max_items):
     selected, counts, outlet_counts = [], {}, {}
     ordered = rank_stories(stories)
     deferred = []
-    for story in ordered:
-        if story.get("ranking", {}).get("eligible") is False:
-            continue
-        key = (period(story), story["section"])
-        if counts.get(key, 0) >= max_items:
-            continue
-        domain = domain_of(story["sources"][0]["url"])
-        outlet_key = (*key, domain)
-        if story["outlets"] == 1 and outlet_counts.get(outlet_key, 0) >= 2:
-            deferred.append(story)
-            continue
-        selected.append(story)
-        counts[key] = counts.get(key, 0) + 1
-        outlet_counts[outlet_key] = outlet_counts.get(outlet_key, 0) + 1
-    for story in deferred:
-        key = period(story), story["section"]
-        if counts.get(key, 0) < max_items:
+    # Select non-life sections first so life can deduplicate against selected major/national/ai URLs.
+    selected_non_life_urls = set()
+    for is_life_pass in (False, True):
+        for story in ordered:
+            if (story["section"] == "life") != is_life_pass:
+                continue
+            if story.get("ranking", {}).get("eligible") is False:
+                continue
+            if is_life_pass and any(
+                news_life.dedupe_url(src["url"]) in selected_non_life_urls
+                for src in story["sources"]
+            ):
+                continue
+            key = (period(story), story["section"])
+            if counts.get(key, 0) >= max_items:
+                continue
+            domain = domain_of(story["sources"][0]["url"])
+            outlet_key = (*key, domain)
+            if story["outlets"] == 1 and outlet_counts.get(outlet_key, 0) >= 2:
+                deferred.append(story)
+                continue
             selected.append(story)
             counts[key] = counts.get(key, 0) + 1
+            outlet_counts[outlet_key] = outlet_counts.get(outlet_key, 0) + 1
+            if not is_life_pass:
+                selected_non_life_urls.update(
+                    news_life.dedupe_url(src["url"]) for src in story["sources"]
+                )
+        for story in [s for s in deferred if (s["section"] == "life") == is_life_pass]:
+            if is_life_pass and any(
+                news_life.dedupe_url(src["url"]) in selected_non_life_urls
+                for src in story["sources"]
+            ):
+                continue
+            key = period(story), story["section"]
+            if counts.get(key, 0) < max_items:
+                selected.append(story)
+                counts[key] = counts.get(key, 0) + 1
+                if not is_life_pass:
+                    selected_non_life_urls.update(
+                        news_life.dedupe_url(src["url"]) for src in story["sources"]
+                    )
     # A quiet day must not silently empty a section or leave it at 1 item:
     # keep its strongest relevant straight-news stories (score >= 0), excluding
     # isolated incidents, entertainment, and promos.
+    # Life is excluded so quiet days in smaller cities cleanly yield 0 stories instead of filler.
     quiet_excluded = {
         "isolated_incident_or_human_interest",
         "entertainment_or_personal_story",
@@ -854,7 +889,8 @@ def select_stories(stories, max_items):
         ranking = story["ranking"]
         key = period(story), story["section"]
         if (
-            counts.get(key, 0) < min(QUIET_DAY_FLOOR, max_items)
+            story["section"] != "life"
+            and counts.get(key, 0) < min(QUIET_DAY_FLOOR, max_items)
             and not ranking["eligible"]
             and ranking["score"] >= 0
             and ranking["genre"] == "news"
@@ -891,13 +927,15 @@ def compact_story(story, max_links):
     return result
 
 
-def coverage_for(stories, since, until, country=None, sections=None):
+def coverage_for(stories, since, until, country=None, sections=None, city=None):
     coverage = {}
     day = since
     active = (
         list(sections)
         if sections is not None
-        else ["ai", "major"] + (["national"] if country else [])
+        else ["ai", "major"]
+        + (["national"] if country else [])
+        + (["life"] if city else [])
     )
     while day <= until:
         ds = day.isoformat()
@@ -1145,7 +1183,15 @@ def story_line_md(story, max_links=1):
 
 
 def to_markdown(
-    stories, since, until, max_items, failures, max_links=1, country=None, sections=None
+    stories,
+    since,
+    until,
+    max_items,
+    failures,
+    max_links=1,
+    country=None,
+    sections=None,
+    city=None,
 ):
     lines = [
         f"# News {since.isoformat()} to {until.isoformat()}",
@@ -1164,6 +1210,8 @@ def to_markdown(
         available = [("ai", "AI news"), ("major", "World news")]
         if country:
             available.append(("national", f"National news ({country})"))
+        if city:
+            available.append(("life", f"Life news ({city})"))
         active = (
             [entry for entry in available if entry[0] in sections]
             if sections is not None
@@ -1175,7 +1223,11 @@ def to_markdown(
                 :max_items
             ]
             if not group:
-                lines.append("(no dated items collected; coverage may be incomplete)")
+                lines.append(
+                    "(no resident-impacting local items collected)"
+                    if section == "life"
+                    else "(no dated items collected; coverage may be incomplete)"
+                )
             for story in group:
                 lines.append(story_line_md(story, max_links))
         lines.append("")
@@ -1265,6 +1317,12 @@ def run(argv=None):
         and not country
     ):
         sys.exit("error: --sections national requires --country")
+    if (
+        requested_sections is not None
+        and "life" in requested_sections
+        and not (getattr(args, "city", None) or "").strip()
+    ):
+        sys.exit("error: --sections life requires --city")
     national_feeds = cfg.get("countries", {}).get(country, []) if country else []
     national_feeds = [{**f, "section": "national"} for f in national_feeds]
     if country and not national_feeds:
@@ -1302,6 +1360,7 @@ def run(argv=None):
                 args.max_links,
                 country,
                 requested_sections,
+                getattr(args, "city", None),
             ),
             end="",
         )
@@ -1371,16 +1430,34 @@ def collect(args, since, until, timezone, cfg, country, today):
     national_feeds = [
         {**f, "section": "national"} for f in cfg.get("countries", {}).get(country, [])
     ]
+    city = (getattr(args, "city", None) or "").strip() or None
+    region = (getattr(args, "region", None) or "").strip()
     requested_sections = parse_sections(getattr(args, "sections", None))
     active_sections = (
         requested_sections
         if requested_sections is not None
-        else tuple(["ai", "major"] + (["national"] if country else []))
+        else tuple(
+            ["ai", "major"]
+            + (["national"] if country else [])
+            + (["life"] if city else [])
+        )
     )
     want_ai = "ai" in active_sections
     want_major = "major" in active_sections
     want_national = "national" in active_sections and bool(country)
+    want_life = "life" in active_sections and bool(city)
     excluded_urls = load_exclude_urls(getattr(args, "exclude_urls_file", None))
+    life_feeds = []
+    if want_life and args.provider in ("all", "rss"):
+        location = news_life.resolve_location(
+            city,
+            region=region,
+            cache_dir=None if args.no_cache else args.cache_dir,
+            timeout=args.timeout,
+            offline=args.offline,
+            refresh=args.refresh,
+        )
+        life_feeds = news_life.build_life_feeds(location)
     domain_lean = cfg.get("domain_lean", {})
     items, failures, source_status = [], [], []
     if (
@@ -1423,6 +1500,22 @@ def collect(args, since, until, timezone, cfg, country, today):
                     feed["section"],
                     feed.get("lean", "unrated"),
                     lambda f=feed: fetch_rss(f["url"], args.timeout, fetcher.get),
+                )
+            )
+        for feed in life_feeds:
+            jobs.append(
+                (
+                    feed["name"],
+                    "life",
+                    feed.get("lean", "unrated"),
+                    lambda f=feed: news_life.fetch_life_rss(
+                        f["url"],
+                        args.timeout,
+                        fetcher.get,
+                        is_bing=f.get("is_bing", False),
+                        location_terms=f.get("location_terms"),
+                        wrong_place_re=f.get("wrong_place_re"),
+                    ),
                 )
             )
     # Query a UTC envelope, then filter exact local-day boundaries in bucket().
@@ -1480,7 +1573,7 @@ def collect(args, since, until, timezone, cfg, country, today):
             metadata = next(
                 (
                     feed
-                    for feed in cfg["feeds"] + national_feeds
+                    for feed in cfg["feeds"] + national_feeds + life_feeds
                     if feed["name"] == label
                 ),
                 {},
@@ -1560,7 +1653,7 @@ def collect(args, since, until, timezone, cfg, country, today):
                     [
                         i
                         for i in items
-                        if i["via"] == "rss" and i["section"] != "national"
+                        if i["via"] == "rss" and i["section"] not in ("national", "life")
                     ],
                     world_scope,
                 )
@@ -1573,6 +1666,10 @@ def collect(args, since, until, timezone, cfg, country, today):
                     [i for i in items if i["section"] == "national"], national_scope
                 )
                 scopes.append(national_scope)
+            if want_life:
+                life_scope = news_life.life_scope(city, region)
+                cache.archive([i for i in items if i["section"] == "life"], life_scope)
+                scopes.append(life_scope)
             if provider == "all" and want_ai:
                 cache.archive([i for i in items if i["via"] == "hn"], "hn")
                 scopes.append("hn")
@@ -1620,15 +1717,33 @@ def collect(args, since, until, timezone, cfg, country, today):
             uniq.setdefault((item["section"], item["url"]), item)
         groups = group_stories(list(uniq.values()), exclude_urls=excluded_urls)
         stories = select_stories(groups, args.max_items)
+        # Drop life candidates whose URL is already picked in major/national/ai.
+        picked_non_life_urls = {
+            news_life.dedupe_url(src["url"])
+            for s in stories
+            if s["section"] != "life"
+            for src in s["sources"]
+        }
+        if picked_non_life_urls:
+            groups = [
+                g
+                for g in groups
+                if g["section"] != "life"
+                or not any(
+                    news_life.dedupe_url(src["url"]) in picked_non_life_urls
+                    for src in g["sources"]
+                )
+            ]
         failures.extend(sorted(set(fetcher.warnings)))
         if args.offline:
             failures.append("offline: saved headlines only; no live coverage check")
-        coverage = coverage_for(stories, since, until, country, requested_sections)
+        coverage = coverage_for(stories, since, until, country, requested_sections, city)
         result = {
             "since": since.isoformat(),
             "until": until.isoformat(),
             "timezone": args.timezone,
             "country": country,
+            **({"city": city} if city else {}),
             "failures": failures,
             "coverage": coverage,
             "fetch": fetcher.stats,
@@ -1637,7 +1752,7 @@ def collect(args, since, until, timezone, cfg, country, today):
             "selection": {
                 "policy": POLICY,
                 "candidate_counts": coverage_for(
-                    groups, since, until, country, requested_sections
+                    groups, since, until, country, requested_sections, city
                 ),
                 "selected_counts": coverage,
                 "importance_is_heuristic": True,

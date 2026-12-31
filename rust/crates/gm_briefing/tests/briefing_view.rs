@@ -2808,6 +2808,7 @@ fn all_news_stories_render_summaries_expanded_by_default() {
         note: String::new(),
         blocks: vec![BriefingBlock::News(NewsBlock {
             category: "world".to_string(),
+            kind: None,
             country_code: None,
             story_count: stories.len(),
             stories,
@@ -3118,6 +3119,7 @@ fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
             blocks: vec![
                 BriefingBlock::News(NewsBlock {
                     category: "AI".into(),
+                    kind: Some("ai".into()),
                     country_code: None,
                     story_count: 3,
                     stories: (0..3)
@@ -3138,6 +3140,7 @@ fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
                 }),
                 BriefingBlock::News(NewsBlock {
                     category: "CN".into(),
+                    kind: Some("national".into()),
                     country_code: Some("CN".into()),
                     story_count: 2,
                     stories: (0..2)
@@ -3151,6 +3154,7 @@ fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
                 }),
                 BriefingBlock::News(NewsBlock {
                     category: "GB".into(),
+                    kind: Some("national".into()),
                     country_code: Some("GB".into()),
                     story_count: 1,
                     stories: vec![NewsStory {
@@ -3241,6 +3245,7 @@ fn errored_small_src_falls_back_to_ready_full_src_in_news_and_event_cards() {
             note: String::new(),
             blocks: vec![BriefingBlock::News(NewsBlock {
                 category: "AI".into(),
+                kind: Some("ai".into()),
                 country_code: None,
                 story_count: 1,
                 stories: vec![NewsStory {
@@ -3412,4 +3417,81 @@ fn errored_small_src_falls_back_to_ready_full_src_in_news_and_event_cards() {
         headline_ok_rect[2],
         headline_err_rect[2]
     );
+}
+
+#[test]
+fn life_news_category_renders_in_soft_and_pixel_modes_with_filter_pills() {
+    use gm_core::appearance::StyleKind;
+    use gm_core::briefing::{
+        BriefingBlock, BriefingSection, NewsBlock, NewsStory, SectionLayoutHint, SourceLink,
+    };
+
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let make_story = |headline: &str| NewsStory {
+        headline: headline.into(),
+        summary: "Resident-impacting local transit update.".into(),
+        sources: vec![SourceLink {
+            label: "BBC London".into(),
+            url: "https://www.bbc.co.uk/news/articles/example".into(),
+        }],
+        image: None,
+    };
+    ed.sections = vec![BriefingSection {
+        index: 0,
+        number: 1,
+        id: "sec-news".into(),
+        section_type: "news".into(),
+        title: "News — as of 07:00".into(),
+        title_base: "News".into(),
+        title_date: None,
+        title_date_human: None,
+        icon: String::new(),
+        rank: 1,
+        layout_hint: SectionLayoutHint::Band,
+        calm: false,
+        open_count: 0,
+        open_count_label: String::new(),
+        note: String::new(),
+        blocks: vec![
+            BriefingBlock::News(NewsBlock {
+                category: "AI".into(),
+                kind: Some("ai".into()),
+                country_code: None,
+                story_count: 3,
+                stories: (0..3).map(|i| make_story(&format!("AI {i}"))).collect(),
+            }),
+            BriefingBlock::News(NewsBlock {
+                category: "Life · London".into(),
+                kind: Some("life".into()),
+                country_code: None,
+                story_count: 3,
+                stories: (0..3)
+                    .map(|i| make_story(&format!("Tube line closure {i}")))
+                    .collect(),
+            }),
+        ],
+    }];
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+
+    for style in [StyleKind::Soft, StyleKind::Pixel] {
+        let appearance = Appearance {
+            style,
+            ..Appearance::default()
+        };
+        let mut h = build_harness(
+            BriefingViewState::from_edition(ed.clone(), appearance, Locale::En),
+            (1280.0, 900.0),
+        );
+        h.settle(12);
+        assert!(
+            h.presented("news-filter-sec-news-1").is_some(),
+            "Life filter pill should render in {style:?} mode"
+        );
+        assert!(
+            h.presented("news-group-sec-news-1").is_some(),
+            "Life news group should render in {style:?} mode"
+        );
+    }
 }

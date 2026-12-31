@@ -90,7 +90,10 @@ TEXT = {
             "Each country's read in `results` lists every section's selected stories and more candidates from the 24 hours before "
             "this section's as-of time; stories the previous morning briefing showed are already removed. Publish one block "
             "for AI, one for world and one per national country (matching `input`—its block ends with the 2-letter country code) whenever the reads have "
-            "stories there. Choose meaningful stories (AI, world and national separately; an AI feed label alone is not an AI "
+            "stories there. When `life` has genuinely resident-impacting local news around the user's city (transit/commute disruptions, severe local weather alerts, "
+            "utility outages, municipal/council changes, local health/school or public-safety advisories), also include one 3-element Life block "
+            '(`["news","Life · <City>",stories]`, no country code) deduplicated against World and national sections; cleanly omit Life on quiet days with zero filler. '
+            "Choose meaningful stories (AI, world, national and life separately; an AI feed label alone is not an AI "
             "connection; fewer meaningful items over filler; label opinion or first-party claims). Block: "
             '["news",CATEGORY,[[headline,summary,[[source_label,absolute_url],...]],...],COUNTRY?]; keep every citation; only stories '
             "from these reads. Call them the past day's news, not yesterday's or breaking news. "
@@ -362,7 +365,9 @@ TEXT = {
         "news": (
             "`results` 中每个国家的读取结果都会按板块列出本章节截止时间前 24 小时内的已选报道和更多候选，上一期晨间简报已展示的报道已被去除。"
             "只要读取结果在该板块有报道，就按 `input` 的格式分别发布 AI、国际和每个国家的国内新闻块"
-            "（国内新闻块以 2 位国家代码结尾）。挑选有意义的报道（AI、国际、国内分开；仅有 AI 标签不算与 AI 相关；宁少勿滥；注明观点或当事方说法）。块格式："
+            "（国内新闻块以 2 位国家代码结尾）。如果 `life` 板块有真正影响当地居民日常生活的本地消息（如地铁公交/道路交通变动或封站、本地极端天气预警、停电停水、市政民生政策、医院学校或公共安全提示），"
+            '再增加一个 3 元素的本地生活块（`["news","本地生活 · <城市>",stories]`，不带国家代码），并与国际/国内板块去重；本地平静无事时直接省略该块，绝不硬凑。'
+            "挑选有意义的报道（AI、国际、国内与本地生活分开；仅有 AI 标签不算与 AI 相关；宁少勿滥；注明观点或当事方说法）。块格式："
             '["news",CATEGORY,[[标题,摘要,[[来源名,绝对URL],...]],...],COUNTRY?]，保留全部引用，只收录这些读取结果中的报道。称之为过去一天的新闻，'
             '不要说成昨天的新闻或突发新闻。读取失败时发布一个 ["p","……"] 块，只说明无法获取新闻；不得跳过本章节。'
         ),

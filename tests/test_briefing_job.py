@@ -3806,6 +3806,11 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
                         [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                         "GB",
                     ],
+                    [
+                        "news",
+                        "Life · London",
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
+                    ],
                 ],
             )
             # Publishing the news template verbatim must be rejected by URL validation.

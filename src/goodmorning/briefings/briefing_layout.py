@@ -138,13 +138,23 @@ def country_flag(code):
     return f'<svg class="country-flag" viewBox="0 0 30 20" role="img" data-ui-aria-label="{names[code]}" aria-label="{ui.text(names[code])}" focusable="false">{drawing}</svg>'
 
 
+_LIFE_CATEGORY_RE = re.compile(
+    r"^(?:life(?:\s*(?:[·•—–:\-|/]|$))|本地生活(?:\s*(?:[·•—–:：\-|/]|$)))",
+    re.IGNORECASE,
+)
+
+
+def is_life_category(category):
+    return isinstance(category, str) and bool(_LIFE_CATEGORY_RE.match(category.strip()))
+
+
 def category_icon(category):
     country = re.search(r"\bNational\s*(?:[—–:-]\s*)?([A-Z]{2})\s*$", category)
-    return (
-        country_flag(country[1])
-        if country
-        else icon("chip" if category.casefold() == "ai" else "globe")
-    )
+    if country:
+        return country_flag(country[1])
+    if is_life_category(category):
+        return icon("pin")
+    return icon("chip" if category.casefold() == "ai" else "globe")
 
 
 def episode_visual(url, title, images):

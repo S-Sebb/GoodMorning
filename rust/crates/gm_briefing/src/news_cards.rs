@@ -281,6 +281,85 @@ fn country_display_name(code: &str, raw_cat: &str, ui_locale: UiLocale) -> Strin
     }
 }
 
+pub(crate) fn is_life_block(block: &NewsBlock) -> bool {
+    if block
+        .kind
+        .as_deref()
+        .is_some_and(|k| k.trim().eq_ignore_ascii_case("life"))
+    {
+        return true;
+    }
+    let trimmed = block.category.trim();
+    let is_sep = |c: char| {
+        c.is_whitespace() || matches!(c, '·' | '•' | '—' | '–' | ':' | '：' | '-' | '|' | '/')
+    };
+    if trimmed.len() >= 4
+        && trimmed.is_char_boundary(4)
+        && trimmed[..4].eq_ignore_ascii_case("life")
+    {
+        let rest = &trimmed[4..];
+        return rest.is_empty() || rest.starts_with(is_sep);
+    }
+    if let Some(rest) = trimmed.strip_prefix("本地生活") {
+        return rest.is_empty() || rest.starts_with(is_sep);
+    }
+    false
+}
+
+/// Renders a crisp vector location-pin icon (`14×14pt`) for local `Life` news blocks
+/// in both Soft (smooth teardrop pin) and Pixel (stepped pixel-grid pin) themes.
+pub(crate) fn render_life_icon(theme: &Theme) -> El {
+    let pin_color = theme.tint_ink(theme.accent);
+    let hole_color = theme.surface_elevated;
+    let is_pixel = theme.is_pixel();
+
+    let canvas = canvas_with(move |[w, h], _| {
+        if w <= 1.0 || h <= 1.0 {
+            return Shape::new();
+        }
+        let mut shape = Shape::with_capacity(12);
+        if is_pixel {
+            let ux = w / 7.0;
+            let uy = h / 7.0;
+            shape = shape
+                .rect([2.0 * ux, 0.0, 3.0 * ux, uy], pin_color)
+                .rect([1.0 * ux, uy, 5.0 * ux, 2.5 * uy], pin_color)
+                .rect([2.0 * ux, 3.5 * uy, 3.0 * ux, 1.5 * uy], pin_color)
+                .rect([3.0 * ux, 5.0 * uy, 1.0 * ux, 1.5 * uy], pin_color)
+                .rect([2.5 * ux, 1.5 * uy, 2.0 * ux, 1.5 * uy], hole_color);
+        } else {
+            let cx = w * 0.5;
+            let cy = h * 0.38;
+            let r = w.min(h) * 0.34;
+            let mut pts = Vec::with_capacity(20);
+            // Smooth upper head arc (from 25° clockwise over the top to 155° in screen coordinates)
+            // plus the lower teardrop tip at (cx, h * 0.92).
+            let start_deg = 25.0_f32;
+            let end_deg = -205.0_f32;
+            let steps = 16;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let ang = (start_deg + (end_deg - start_deg) * t).to_radians();
+                pts.push([cx + r * ang.cos(), cy + r * ang.sin()]);
+            }
+            pts.push([cx, h * 0.92]);
+            let inner_r = r * 0.42;
+            shape = shape.fill(pts, pin_color).rounded_rect(
+                [cx - inner_r, cy - inner_r, inner_r * 2.0, inner_r * 2.0],
+                inner_r,
+                hole_color,
+            );
+        }
+        shape
+    })
+    .size(14.0, 14.0);
+
+    el().a11y_hidden()
+        .shrink_by(0.0)
+        .size(14.0, 14.0)
+        .child(canvas)
+}
+
 fn render_category_header(block: &NewsBlock, theme: &Theme, ui_locale: UiLocale) -> El {
     let code = block
         .country_code
@@ -298,6 +377,8 @@ fn render_category_header(block: &NewsBlock, theme: &Theme, ui_locale: UiLocale)
     let mut header = row().w_full().min_w(0.0).items_center().gap(6.0);
     if let Some(cc) = code {
         header = header.child(render_country_flag(cc, theme));
+    } else if is_life_block(block) {
+        header = header.child(render_life_icon(theme));
     }
     if !cat.is_empty() {
         header = header.child(
@@ -396,6 +477,8 @@ pub(crate) fn render_news_blocks<S: 'static>(
                 .filter(|s| !s.is_empty())
             {
                 pill = pill.leading(render_country_flag(code, theme));
+            } else if is_life_block(block) {
+                pill = pill.leading(render_life_icon(theme));
             }
             pills = pills.child(pill.build(move |s: &mut S| {
                 let st = l_cat(s);
@@ -810,4 +893,52 @@ fn render_news_thumbnail(
         frame = frame.a11y_hidden();
     }
     frame.child(assets::smooth_image_el(loaded.pixels(), SurfaceFit::Fill))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_ui::theme::{DayScheme, NightScheme};
+
+    fn stub_block(category: &str, kind: Option<&str>) -> NewsBlock {
+        NewsBlock {
+            category: category.to_string(),
+            kind: kind.map(str::to_string),
+            country_code: None,
+            story_count: 1,
+            stories: vec![],
+        }
+    }
+
+    #[test]
+    fn is_life_block_matches_explicit_kind_and_localized_prefixes_without_false_positives() {
+        assert!(is_life_block(&stub_block("Local", Some("life"))));
+        assert!(is_life_block(&stub_block("Life", None)));
+        assert!(is_life_block(&stub_block("Life · London", None)));
+        assert!(is_life_block(&stub_block("life - Seattle", None)));
+        assert!(is_life_block(&stub_block("本地生活", None)));
+        assert!(is_life_block(&stub_block("本地生活 · 上海", None)));
+        assert!(!is_life_block(&stub_block("Lifestyle", None)));
+        assert!(!is_life_block(&stub_block("Lifeline", None)));
+        assert!(!is_life_block(&stub_block("World", Some("world"))));
+        assert!(!is_life_block(&stub_block("AI", Some("ai"))));
+    }
+
+    #[test]
+    fn render_life_icon_builds_in_soft_and_pixel_themes() {
+        let soft = Theme::resolve(
+            StyleKind::Soft,
+            DayScheme::default(),
+            NightScheme::default(),
+            false,
+        );
+        let pixel = Theme::resolve(
+            StyleKind::Pixel,
+            DayScheme::default(),
+            NightScheme::default(),
+            true,
+        );
+        let _soft_el = render_life_icon(&soft);
+        let _pixel_el = render_life_icon(&pixel);
+    }
 }

@@ -22,6 +22,7 @@ from goodmorning.web import language as ui
 
 from . import briefing_document as native
 from . import briefing_guides
+from .briefing_layout import is_life_category
 from .briefing_replacement import ReplacementConflictError
 from .briefing_stream import (
     DEFAULT_PLANS,
@@ -242,6 +243,8 @@ def next_step(runtime, identifier, session, context, checkpoint):
                 identifier + ".exclude_urls.txt"
             )
             atomic_text(exclude_file, "\n".join(sorted(shown)) + "\n")
+        city = (context.get("city") or "").strip()
+        region = (context.get("region") or "").strip()
         for idx, country in enumerate(context["news"]["countries"]):
             read = [
                 "python",
@@ -261,6 +264,10 @@ def next_step(runtime, identifier, session, context, checkpoint):
                 "--view",
                 "sections",
             ]
+            if idx == 0 and city:
+                read += ["--city", city]
+                if region:
+                    read += ["--region", region]
             if idx > 0:
                 read += ["--sections", "national"]
             if exclude_file is not None:
@@ -456,6 +463,16 @@ def next_step(runtime, identifier, session, context, checkpoint):
                     for country in context.get("news", {}).get("countries", [])
                 ],
             ]
+            city = (context.get("city") or "").strip()
+            if city:
+                city_short = city.split(",", 1)[0].strip()
+                if context.get("website_language") == "zh-CN":
+                    life_label = (
+                        f"本地生活 · {city_short}" if city_short else "本地生活"
+                    )
+                else:
+                    life_label = f"Life · {city_short}" if city_short else "Life"
+                blocks.append(["news", life_label, story])
         else:
             blocks = [["p", "…"]]
         action["input"] = {"position": position, "section": [tag, blocks, "", title]}
@@ -1077,7 +1094,7 @@ def fresh_news(runtime, identifier, job, context, results):
                     else:
                         remaining.append(story)
                 value["more"] = remaining
-            if value["selected"]:
+            if value["selected"] and name != "life":
                 filled.add(country if name == "national" else name)
     atomic_text(news_path(runtime, identifier), json.dumps(sorted(filled)))
 
@@ -1105,6 +1122,8 @@ def news_gaps(runtime, identifier, context, section):
             continue
         if len(block) > 3 and isinstance(block[3], str) and block[3]:
             present.add(block[3].upper())
+        elif is_life_category(block[1]):
+            present.add("life")
         elif re.search(r"(?<![a-z])ai(?![a-z])|人工智能", block[1].casefold()):
             present.add("ai")
         else:
