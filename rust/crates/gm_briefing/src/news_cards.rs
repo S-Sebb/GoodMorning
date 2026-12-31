@@ -85,6 +85,10 @@ fn is_supported_flag_code(code: &str) -> bool {
 /// Renders a crisp vector country flag (`18×12pt`) — never regional-indicator Unicode emoji,
 /// which render as dotted tofu boxes under Rune's bundled fonts.
 fn render_country_flag(code: &str, theme: &Theme) -> El {
+    country_flag(code, theme, 18.0, 12.0)
+}
+
+fn country_flag(code: &str, theme: &Theme, width: f32, height: f32) -> El {
     let norm = normalized_country_code(code);
     let radius = if theme.is_pixel() { 0.0 } else { 2.5 };
     if !is_supported_flag_code(&norm) {
@@ -265,11 +269,11 @@ fn render_country_flag(code: &str, theme: &Theme) -> El {
         }
         shape
     })
-    .size(18.0, 12.0);
+    .size(width, height);
 
     el().a11y_hidden()
         .shrink_by(0.0)
-        .size(18.0, 12.0)
+        .size(width, height)
         .radius(radius)
         .clip_rounded(radius)
         .border(1.0, theme.line)
@@ -343,6 +347,10 @@ pub(crate) fn is_life_block(block: &NewsBlock) -> bool {
 /// Renders a crisp vector location-pin icon (`14×14pt`) with explicit foreground/hole colors
 /// so both unselected headers/pills and selected accent filter pills keep crisp contrast.
 pub(crate) fn render_life_icon_on(pin_color: Color, hole_color: Color, is_pixel: bool) -> El {
+    location_pin(pin_color, hole_color, is_pixel, 14.0)
+}
+
+fn location_pin(pin_color: Color, hole_color: Color, is_pixel: bool, size: f32) -> El {
     let canvas = canvas_with(move |[w, h], _| {
         if w <= 1.0 || h <= 1.0 {
             return Shape::new();
@@ -382,11 +390,11 @@ pub(crate) fn render_life_icon_on(pin_color: Color, hole_color: Color, is_pixel:
         }
         shape
     })
-    .size(14.0, 14.0);
+    .size(size, size);
 
     el().a11y_hidden()
         .shrink_by(0.0)
-        .size(14.0, 14.0)
+        .size(size, size)
         .child(canvas)
 }
 
@@ -557,6 +565,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
             let lead = !featured && image.is_some();
             let content = render_news_story(
                 &key,
+                block,
                 story,
                 state.is_news_story_expanded(&key, true),
                 wide,
@@ -698,6 +707,7 @@ fn wire(stories: Vec<El>, theme: &Theme) -> El {
 #[allow(clippy::too_many_arguments)]
 fn render_news_story<S: 'static>(
     story_key: &str,
+    block: &NewsBlock,
     story: &NewsStory,
     open: bool,
     wide: bool,
@@ -886,7 +896,7 @@ fn render_news_story<S: 'static>(
     let base = base.key(story_key).w_full().min_w(0.0);
     let thumb = match image {
         Some((img, loaded)) => render_news_thumbnail(img, loaded, wide, lead, theme),
-        None if !lead => render_news_fallback_thumbnail(story_key, wide, theme),
+        None if !lead => render_news_fallback_thumbnail(story_key, block, wide, theme),
         None => return base.child(copy_col),
     };
     if lead {
@@ -898,26 +908,159 @@ fn render_news_story<S: 'static>(
     }
 }
 
-fn render_news_fallback_thumbnail(story_key: &str, wide: bool, theme: &Theme) -> El {
-    let ink = theme.muted;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewsIllustration {
+    Ai,
+    World,
+    National,
+    Life,
+    Newspaper,
+}
+
+fn news_illustration(block: &NewsBlock) -> NewsIllustration {
+    let kind = block.kind.as_deref().unwrap_or_default().trim();
+    let category = block.category.trim();
+    if is_life_block(block) {
+        NewsIllustration::Life
+    } else if block.country_code.is_some() || kind == "national" {
+        NewsIllustration::National
+    } else if kind == "ai" || category.eq_ignore_ascii_case("AI") || category == "人工智能" {
+        NewsIllustration::Ai
+    } else if matches!(kind, "world" | "major")
+        || category.eq_ignore_ascii_case("World")
+        || category == "国际"
+    {
+        NewsIllustration::World
+    } else {
+        NewsIllustration::Newspaper
+    }
+}
+
+fn render_news_fallback_thumbnail(
+    story_key: &str,
+    block: &NewsBlock,
+    wide: bool,
+    theme: &Theme,
+) -> El {
+    let illustration = news_illustration(block);
+    let pixel = theme.is_pixel();
     let paper = theme.wash;
-    let radius = if theme.is_pixel() { 0.0 } else { 2.0 };
-    let newspaper = canvas_with(move |_, _| {
-        Shape::with_capacity(8)
-            .rounded_rect([0.0, 0.0, 30.0, 22.0], radius, ink)
-            .rounded_rect([2.0, 2.0, 26.0, 18.0], radius, paper)
-            .rect([5.0, 5.0, 20.0, 2.0], ink)
-            .rect([5.0, 10.0, 8.0, 7.0], ink)
-            .rect([16.0, 10.0, 9.0, 2.0], ink)
-            .rect([16.0, 15.0, 7.0, 2.0], ink)
+    let ink = match illustration {
+        NewsIllustration::Ai => theme.accent,
+        NewsIllustration::World => theme.rain,
+        NewsIllustration::Life => theme.amber_pill().1,
+        _ => theme.muted,
+    };
+    let backdrop = canvas_with(move |[w, h], _| {
+        let (x, y) = ((w * 0.5).round(), (h * 0.5).round());
+        let radius = if pixel { 0.0 } else { 3.0 };
+        let faint = ink.alpha(0.18);
+        let mut art = Shape::with_capacity(16).rect([0.0, 0.0, w, h], ink.alpha(0.07));
+        match illustration {
+            NewsIllustration::Ai => {
+                for sign in [-1.0, 1.0] {
+                    for (dx, dy) in [(26.0, -10.0), (32.0, 0.0), (26.0, 10.0)] {
+                        let end = x + sign * dx;
+                        art = art
+                            .stroke(
+                                [
+                                    [x + sign * 8.0, y],
+                                    [x + sign * 18.0, y + dy],
+                                    [end, y + dy],
+                                ],
+                                2.0,
+                                ink.alpha(0.55),
+                            )
+                            .rounded_rect([end - 3.0, y + dy - 3.0, 6.0, 6.0], radius, ink);
+                    }
+                }
+                art.fill(
+                    [
+                        [x, y - 17.0],
+                        [x + 5.0, y - 5.0],
+                        [x + 15.0, y],
+                        [x + 5.0, y + 5.0],
+                        [x, y + 17.0],
+                        [x - 5.0, y + 5.0],
+                        [x - 15.0, y],
+                        [x - 5.0, y - 5.0],
+                    ],
+                    ink,
+                )
+            }
+            NewsIllustration::World => {
+                let ellipse = |rx: f32, ry: f32| {
+                    (0..=32)
+                        .map(|i| {
+                            let angle = std::f32::consts::TAU * i as f32 / 32.0;
+                            [x + rx * angle.cos(), y + ry * angle.sin()]
+                        })
+                        .collect::<Vec<_>>()
+                };
+                art.stroke(ellipse(17.0, 17.0), 2.0, ink)
+                    .stroke(ellipse(8.0, 17.0), 1.5, ink)
+                    .stroke(ellipse(17.0, 6.0), 1.5, ink)
+                    .rect([x - 1.0, y - 17.0, 2.0, 34.0], ink)
+                    .rect([x - 32.0, y - 1.0, 10.0, 2.0], faint)
+                    .rect([x + 22.0, y - 1.0, 10.0, 2.0], faint)
+            }
+            NewsIllustration::National | NewsIllustration::Life => {
+                for (i, height) in [8.0, 13.0, 19.0, 10.0, 6.0, 4.0, 8.0, 16.0, 11.0, 7.0]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let step = w / 10.0;
+                    art = art.rect(
+                        [
+                            (i as f32 * step).round(),
+                            y + 17.0 - height,
+                            step.round() - 2.0,
+                            height,
+                        ],
+                        faint,
+                    );
+                }
+                art.rect([0.0, y + 17.0, w, 2.0], ink.alpha(0.35))
+            }
+            NewsIllustration::Newspaper => art
+                .rounded_rect([x - 16.0, y - 12.0, 32.0, 24.0], radius, ink)
+                .rounded_rect([x - 14.0, y - 10.0, 28.0, 20.0], radius, paper)
+                .rect([x - 11.0, y - 7.0, 22.0, 2.0], ink)
+                .rect([x - 11.0, y - 2.0, 9.0, 9.0], ink)
+                .rect([x + 1.0, y - 2.0, 10.0, 2.0], ink)
+                .rect([x + 1.0, y + 3.0, 8.0, 2.0], ink),
+        }
     })
-    .size(30.0, 22.0);
-    news_thumbnail_frame(wide, false, theme)
+    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let frame = news_thumbnail_frame(wide, false, theme)
         .key(format!("{story_key}-thumb-fallback"))
         .a11y_hidden()
         .items_center()
         .justify_center()
-        .child(newspaper)
+        .child(backdrop);
+    match illustration {
+        NewsIllustration::Life => frame.child(location_pin(ink, paper, pixel, 28.0)),
+        NewsIllustration::National => {
+            let code = block.country_code.as_deref().unwrap_or_default();
+            if is_supported_flag_code(&normalized_country_code(code)) {
+                frame.child(country_flag(code, theme, 36.0, 24.0))
+            } else {
+                // No supported flag: use a civic building without inventing a country.
+                frame.child(
+                    canvas_with(move |_, _| {
+                        Shape::with_capacity(6)
+                            .fill([[0.0, 9.0], [18.0, 0.0], [36.0, 9.0]], ink)
+                            .rect([5.0, 11.0, 4.0, 10.0], ink)
+                            .rect([16.0, 11.0, 4.0, 10.0], ink)
+                            .rect([27.0, 11.0, 4.0, 10.0], ink)
+                            .rect([1.0, 23.0, 34.0, 3.0], ink)
+                    })
+                    .size(36.0, 26.0),
+                )
+            }
+        }
+        _ => frame,
+    }
 }
 
 fn news_thumbnail_frame(wide: bool, lead: bool, theme: &Theme) -> El {
@@ -1002,6 +1145,33 @@ mod tests {
         assert!(!is_life_block(&stub_block("本地生活指南", None)));
         assert!(!is_life_block(&stub_block("World", Some("world"))));
         assert!(!is_life_block(&stub_block("AI", Some("ai"))));
+    }
+
+    #[test]
+    fn fallback_art_matches_news_categories_in_both_styles() {
+        use NewsIllustration::*;
+        let mut uk = stub_block("UK", None);
+        uk.country_code = Some("GB".into());
+        for style in [StyleKind::Soft, StyleKind::Pixel] {
+            let theme = Theme::resolve(style, DayScheme::default(), NightScheme::default(), false);
+            for (block, expected) in [
+                (stub_block("AI", None), Ai),
+                (stub_block("人工智能", None), Ai),
+                (stub_block("Science", Some("ai")), Ai),
+                (stub_block("World", None), World),
+                (stub_block("国际", None), World),
+                (stub_block("Global", Some("major")), World),
+                (uk.clone(), National),
+                (stub_block("国内", Some("national")), National),
+                (stub_block("Life · London", None), Life),
+                (stub_block("民生 · 上海", None), Life),
+                (stub_block("本地生活 · 上海", None), Life),
+                (stub_block("Culture", None), Newspaper),
+            ] {
+                assert_eq!(news_illustration(&block), expected);
+                let _ = render_news_fallback_thumbnail("test", &block, true, &theme);
+            }
+        }
     }
 
     #[test]
