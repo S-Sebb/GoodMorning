@@ -238,36 +238,7 @@ fn morning_briefing_renders_all_blocks_across_styles_and_locales_with_zero_overf
 
 #[test]
 fn news_category_filter_pill_is_section_scoped_and_clears_on_edition_switch() {
-    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
-
-    // With < 6 stories in the default fixture, category filter chips stay hidden to reduce clutter.
-    let small_state =
-        BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En);
-    let h_small = build_harness(small_state, (1280.0, 1000.0));
-    assert!(
-        h_small.presented("news-filter-section-6-0").is_none(),
-        "category filter chips should be hidden when < 6 stories"
-    );
-
-    // Populate section-6 with >= 6 stories so category filter chips appear.
-    let add_stories = |sections: &mut [BriefingSection]| {
-        if let Some(sec) = sections.iter_mut().find(|s| s.id == "section-6")
-            && let Some(BriefingBlock::News(nb)) = sec.blocks.first_mut()
-            && let Some(template) = nb.stories.first().cloned()
-        {
-            for i in 0..4 {
-                let mut extra = template.clone();
-                extra.headline = format!("Extra UK story #{i}");
-                nb.stories.push(extra);
-            }
-            nb.story_count = nb.stories.len();
-        }
-    };
-    add_stories(&mut morning.sections);
-    if let Some(doc) = morning.document.as_mut() {
-        add_stories(&mut doc.sections);
-    }
-
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     let mut next_day = morning.clone();
     next_day.date = "2026-10-11".to_string();
     if let Some(doc) = next_day.document.as_mut() {
@@ -277,12 +248,16 @@ fn news_category_filter_pill_is_section_scoped_and_clears_on_edition_switch() {
     let state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
     let mut h = build_harness(state, (1280.0, 1000.0));
 
-    // News section has id = "section-6"
+    // Both categories remain accessible even with fewer than six stories.
+    assert!(h.presented("news-filter-section-6-all").is_some());
+    assert!(h.presented("news-filter-section-6-0").is_some());
+    assert!(h.presented("news-lead-section-6").is_none());
     assert!(h.presented("news-story-section-6-0-0").is_some());
     assert!(h.presented("news-story-section-6-1-0").is_some());
 
     // Click category 0 ("UK") filter pill
     scroll_and_click(&mut h, "news-filter-section-6-0");
+    h.settle(20);
     assert_eq!(
         h.state().briefing.active_news_category("section-6"),
         Some("UK")
@@ -2943,14 +2918,7 @@ fn waiting_room_running_and_stopped_cards() {
     );
 }
 
-#[test]
-fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
-    use gm_core::briefing::{
-        ActionDayGroup, ActionItem, ActionProjectGroup, ActionsBlock, BriefingBlock, BriefingEvent,
-        BriefingSection, CachedImage, EventsBlock, EventsDayGroup, NewsBlock, NewsStory,
-        RainMarker, SectionLayoutHint,
-    };
-
+fn decoded_thumbnail() -> rune::Image {
     // Tiny valid 1x1 PNG so `Image::is_ready()` becomes true via `wait()`.
     let png_bytes: Vec<u8> = vec![
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
@@ -2964,6 +2932,58 @@ fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
     let thumb = cache.load_scaled(thumb_bytes, 180.0, 2.0);
     let _ = thumb.wait();
     assert!(thumb.is_ready() && thumb.error().is_none());
+
+    thumb
+}
+
+#[test]
+fn first_ready_story_is_featured_once_and_keeps_its_category_filter() {
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    // The first story has no photo. Only the UK story has a decoded small source.
+    let mut small_src = None;
+    for section in ed.sections.iter_mut().filter(|s| s.id == "section-6") {
+        section.blocks.swap(0, 1);
+        if let BriefingBlock::News(uk) = &section.blocks[1] {
+            small_src = uk.stories[0].image.as_ref().unwrap().small_src.clone();
+        }
+    }
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+    let mut state = BriefingViewState::from_edition(ed, Appearance::default(), Locale::En);
+    state
+        .loaded_media
+        .insert(small_src.unwrap(), decoded_thumbnail());
+    let mut h = build_harness(state, (1280.0, 900.0));
+    assert!(h.presented("news-group-section-6-0").is_some());
+    for filtered in [false, true] {
+        if filtered {
+            scroll_and_click(&mut h, "news-filter-section-6-1");
+            h.settle(20);
+            assert!(h.presented("news-group-section-6-0").is_none());
+        }
+        assert!(h.presented("news-lead-section-6").is_some());
+        assert!(h.presented("news-group-section-6-1").is_none());
+        assert_eq!(
+            h.runtime()
+                .elements()
+                .iter()
+                .filter(|e| !e.exiting && e.key.as_deref() == Some("news-story-section-6-1-0"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
+    use gm_core::briefing::{
+        ActionDayGroup, ActionItem, ActionProjectGroup, ActionsBlock, BriefingBlock, BriefingEvent,
+        BriefingSection, CachedImage, EventsBlock, EventsDayGroup, NewsBlock, NewsStory,
+        RainMarker, SectionLayoutHint,
+    };
+
+    let thumb = decoded_thumbnail();
 
     let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     ed.date = "2026-12-30".to_string();
@@ -3206,19 +3226,8 @@ fn errored_small_src_falls_back_to_ready_full_src_in_news_and_event_cards() {
         EpisodesBlock, NewsBlock, NewsStory, SectionLayoutHint,
     };
 
-    let png_bytes: Vec<u8> = vec![
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
-        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
-        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
-        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
+    let good_img = decoded_thumbnail();
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-    let good_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(png_bytes);
-    let good_img = cache.load_scaled(good_bytes, 180.0, 2.0);
-    let _ = good_img.wait();
-    assert!(good_img.is_ready() && good_img.error().is_none());
-
     let bad_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(b"not-an-image".to_vec());
     let bad_img = cache.load_scaled(bad_bytes, 180.0, 2.0);
     let _ = bad_img.wait();
@@ -3404,19 +3413,11 @@ fn errored_small_src_falls_back_to_ready_full_src_in_news_and_event_cards() {
         !ok_texts.iter().any(|t| t == "S") && !ok_texts.iter().any(|t| t == "I"),
         "ready full src should replace placeholder initials when small_src errored"
     );
-    // On desktop, news card with image renders copy column beside the thumbnail (narrower than full card).
-    let (headline_err_rect, _) = h_err
-        .presented("news-story-sec-news-0-0-toggle")
-        .expect("news toggle without image");
-    let (headline_ok_rect, _) = h_ok
-        .presented("news-story-sec-news-0-0-toggle")
-        .expect("news toggle with fallback image");
-    assert!(
-        headline_ok_rect[2] < headline_err_rect[2] - 40.0,
-        "news card should reserve space for fallback full-src thumbnail (ok_w={}, err_w={})",
-        headline_ok_rect[2],
-        headline_err_rect[2]
-    );
+    assert!(h_err.presented("news-lead-sec-news").is_none());
+    assert!(h_err.presented("news-group-sec-news-0").is_some());
+    assert!(h_ok.presented("news-lead-sec-news").is_some());
+    assert!(h_ok.presented("news-group-sec-news-0").is_none());
+    assert!(h_ok.presented("news-story-sec-news-0-0-toggle").is_some());
 }
 
 #[test]
@@ -3493,5 +3494,10 @@ fn life_news_category_renders_in_soft_and_pixel_modes_with_filter_pills() {
             h.presented("news-group-sec-news-1").is_some(),
             "Life news group should render in {style:?} mode"
         );
+        scroll_and_click(&mut h, "news-filter-sec-news-1");
+        h.settle(20);
+        assert!(h.presented("news-group-sec-news-0").is_none());
+        assert!(h.presented("news-group-sec-news-1").is_some());
+        h.assert_a11y_no_horizontal_overflow();
     }
 }
