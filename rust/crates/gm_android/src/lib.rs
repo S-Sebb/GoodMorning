@@ -29,6 +29,7 @@ use crate::jni_bridge::take_in_memory_launch;
 use crate::worker::{AndroidWorker, WorkerMsg};
 
 const POLL_INTERVAL_SECS: f64 = 1.5;
+const QUEUE_POLL_INTERVAL_SECS: f64 = 2.5;
 const ACTIVITY_POLL_ACTIVE_SECS: f64 = 2.5;
 const ACTIVITY_POLL_IDLE_SECS: f64 = 10.0;
 
@@ -166,6 +167,16 @@ pub fn schedule_idle_wake(
     offline_retry_in: Option<Duration>,
     tx: &mut Tx,
 ) -> Option<Duration> {
+    schedule_idle_wake_with_chat(state, true, has_active_briefing_poll, offline_retry_in, tx)
+}
+
+fn schedule_idle_wake_with_chat(
+    state: &GoodMorningAppState,
+    chat_poll_due: bool,
+    has_active_briefing_poll: bool,
+    offline_retry_in: Option<Duration>,
+    tx: &mut Tx,
+) -> Option<Duration> {
     if !state.host_visible {
         return None;
     }
@@ -183,11 +194,16 @@ pub fn schedule_idle_wake(
             u64::from(state.location.debounce_remaining_ms).min(150),
         ));
     }
-    if state.chat.turn_status.is_busy() {
-        consider(Duration::from_millis(1500));
+    if state.chat.turn_status.is_busy() && chat_poll_due {
+        let interval_ms = if state.chat.turn_status.is_queued() {
+            (QUEUE_POLL_INTERVAL_SECS * 1000.0) as u64
+        } else {
+            (POLL_INTERVAL_SECS * 1000.0) as u64
+        };
+        consider(Duration::from_millis(interval_ms));
     }
     if has_active_briefing_poll {
-        consider(Duration::from_millis(1500));
+        consider(Duration::from_millis((POLL_INTERVAL_SECS * 1000.0) as u64));
     }
     if !state.is_offline_route() && !state.is_unauthorized() {
         if state.activity.total_active() > 0 {
@@ -232,7 +248,7 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
         } else {
             false
         };
-        let (has_briefing_poll, offline_retry_in) = {
+        let (chat_due, has_briefing_poll, offline_retry_in) = {
             let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(worker) = slot.worker.as_ref() {
                 if reset_chat {
@@ -248,11 +264,20 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
             {
                 let _ = worker.try_request_activity_poll(true);
             }
+            let chat_due = slot
+                .worker
+                .as_ref()
+                .is_none_or(AndroidWorker::is_chat_poll_due);
             let has_briefing = slot
                 .worker
                 .as_ref()
                 .is_some_and(AndroidWorker::has_due_briefing_poll);
             let offline_in = slot.worker.as_ref().and_then(|w| {
+                let chat_backoff = if chat_due {
+                    None
+                } else {
+                    w.next_chat_poll_in()
+                };
                 let briefing_backoff = if has_briefing {
                     None
                 } else {
@@ -261,15 +286,17 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
                 [
                     w.next_offline_retry_in(),
                     w.next_post_link_poll_in(),
+                    chat_backoff,
                     briefing_backoff,
                 ]
                 .into_iter()
                 .flatten()
                 .min()
             });
-            (has_briefing, offline_in)
+            (chat_due, has_briefing, offline_in)
         };
-        let _ = schedule_idle_wake(state, has_briefing_poll, offline_retry_in, tx);
+        let _ =
+            schedule_idle_wake_with_chat(state, chat_due, has_briefing_poll, offline_retry_in, tx);
     }
 }
 
@@ -338,6 +365,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
     let visible = state.host_visible;
     let (
         dt_ms,
+        chat_due,
         should_poll_chat,
         should_poll_briefing,
         should_poll_activity,
@@ -353,10 +381,20 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
         slot.last_poll_secs = now_secs;
 
         if !visible {
-            (0, false, false, false, false, None)
+            (0, true, false, false, false, false, None)
         } else {
+            let chat_due = slot
+                .worker
+                .as_ref()
+                .is_none_or(AndroidWorker::is_chat_poll_due);
+            let chat_interval = if state.chat.turn_status.is_queued() {
+                QUEUE_POLL_INTERVAL_SECS
+            } else {
+                POLL_INTERVAL_SECS
+            };
             let poll_chat = if state.chat.turn_status.is_busy()
-                && now_secs - slot.last_chat_poll_secs >= POLL_INTERVAL_SECS
+                && chat_due
+                && now_secs - slot.last_chat_poll_secs >= chat_interval
             {
                 slot.last_chat_poll_secs = now_secs;
                 true
@@ -400,6 +438,11 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
             let offline_in = slot.worker.as_ref().and_then(|w| {
                 let _ = w.check_offline_retry_due();
                 let _ = w.check_post_link_poll_due();
+                let chat_backoff = if chat_due {
+                    None
+                } else {
+                    w.next_chat_poll_in()
+                };
                 let briefing_backoff = if has_briefing {
                     None
                 } else {
@@ -408,6 +451,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
                 [
                     w.next_offline_retry_in(),
                     w.next_post_link_poll_in(),
+                    chat_backoff,
                     briefing_backoff,
                 ]
                 .into_iter()
@@ -417,6 +461,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
 
             (
                 dt,
+                chat_due,
                 poll_chat,
                 poll_briefing,
                 poll_activity,
@@ -486,7 +531,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
         }
     }
 
-    let _ = schedule_idle_wake(state, has_briefing_poll, offline_retry_in, tx);
+    let _ = schedule_idle_wake_with_chat(state, chat_due, has_briefing_poll, offline_retry_in, tx);
     changed
 }
 
@@ -1170,7 +1215,7 @@ mod tests {
         assert_eq!(state.route, AppRoute::Evening);
         assert_eq!(state.evening.checkin_thanks, Some(1));
 
-        // Next Back closes the now-visible check-in modal.
+        // Back key closes the now-visible check-in modal.
         assert!(android_on_key(&mut state, &esc, &mut tx));
         assert!(!state.is_checkin_modal_visible());
         assert_eq!(state.route, AppRoute::Evening);
@@ -1183,6 +1228,33 @@ mod tests {
         assert_eq!(
             state.route,
             AppRoute::Offline(gm_core::appearance::EditionKind::Gn)
+        );
+    }
+
+    #[test]
+    fn idle_wake_uses_queue_interval_and_respects_chat_backoff() {
+        let mut state = GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let mut tx = Tx::default();
+
+        state.chat.turn_status = ChatTurnStatus::Queued {
+            position: 2,
+            depth: 3,
+        };
+        assert_eq!(
+            schedule_idle_wake_with_chat(&state, true, false, None, &mut tx),
+            Some(Duration::from_millis(2500))
+        );
+
+        // When chat polling is backed off, wake at the backoff deadline instead of 2.5s.
+        assert_eq!(
+            schedule_idle_wake_with_chat(&state, false, false, Some(Duration::from_secs(10)), &mut tx),
+            Some(Duration::from_secs(10))
+        );
+
+        state.chat.turn_status = ChatTurnStatus::Running { label: None };
+        assert_eq!(
+            schedule_idle_wake_with_chat(&state, true, false, None, &mut tx),
+            Some(Duration::from_millis(1500))
         );
     }
 }

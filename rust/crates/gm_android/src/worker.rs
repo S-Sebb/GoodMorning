@@ -48,8 +48,25 @@ use crate::widgets::{notify_chat_departed, refresh_widgets_via_sync};
 const OFFLINE_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const BRIEFING_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const ACTIVITY_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
+const CHAT_POLL_BASE_MS: u64 = 2500;
+const CHAT_POLL_MAX_SECS: u64 = 30;
 const MAX_CACHED_MEDIA_ENTRIES: usize = 64;
 const MAX_BRIEFING_MEDIA_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveChatPoll {
+    chat_id: String,
+    queued: bool,
+    dispatch_404_grace: u8,
+    consecutive_errors: u8,
+    next_poll_at: Option<Instant>,
+}
+
+fn chat_poll_backoff_duration(consecutive_errors: u8) -> Duration {
+    let shift = consecutive_errors.saturating_sub(1).min(4) as u32;
+    let ms = CHAT_POLL_BASE_MS.saturating_mul(1u64 << shift);
+    Duration::from_millis(ms).min(Duration::from_secs(CHAT_POLL_MAX_SECS))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BriefingMediaTarget {
@@ -617,6 +634,7 @@ pub struct WorkerShared {
     today: Option<String>,
     chat_page_token: String,
     active_chat_id: Option<String>,
+    chat_poll: Option<ActiveChatPoll>,
     loaded_chats: bool,
     prefetched_gen: u64,
     briefing_polls: HashMap<EditionKind, ActiveBriefingPoll>,
@@ -791,6 +809,7 @@ impl AndroidWorker {
         let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         s.chat_away_since_secs = None;
         s.active_chat_id = None;
+        s.chat_poll = None;
     }
 
     /// Clears the recorded departure timestamp when returning to chat before 15 minutes elapsed.
@@ -799,8 +818,36 @@ impl AndroidWorker {
         s.chat_away_since_secs = None;
     }
 
-    /// Attempts to schedule ONE in-flight chat refresh; returns `false` if one is already running.
+    /// Returns `true` when active chat polling is not currently delayed by error backoff.
+    pub fn is_chat_poll_due(&self) -> bool {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .chat_poll
+            .as_ref()
+            .is_none_or(|p| p.next_poll_at.is_none_or(|at| now >= at))
+    }
+
+    /// Returns the remaining duration until a backed-off chat poll becomes due, if in the future.
+    pub fn next_chat_poll_in(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .chat_poll
+            .as_ref()
+            .and_then(|p| p.next_poll_at)
+            .filter(|&at| at > now)
+            .map(|at| at.saturating_duration_since(now))
+    }
+
+    /// Attempts to schedule ONE in-flight chat refresh; returns `false` if one is already running
+    /// or delayed by error backoff.
     pub fn try_request_chat_poll(&self, chat_id: String) -> bool {
+        if !self.is_chat_poll_due() {
+            return false;
+        }
         if self
             .chat_poll_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -1116,7 +1163,7 @@ fn run_worker_loop(
                 });
             }
             WorkerMsg::RefreshChat { chat_id } => {
-                fetch_chat_detail(&client, &handle, &shared, &worker_tx, &chat_id, None, true);
+                poll_chat(&client, &handle, &shared, &worker_tx, &chat_id);
                 chat_poll_in_flight.store(false, Ordering::Release);
             }
             WorkerMsg::MarkChatSeen {
@@ -1594,6 +1641,7 @@ fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
     s.loaded_chats = false;
     s.prefetched_gen = 0;
     s.active_chat_id = None;
+    s.chat_poll = None;
     s.bootstrap_succeeded = false;
     s.activity_poll_failures = 0;
     s.next_activity_poll_at = None;
@@ -2354,11 +2402,90 @@ fn fetch_schedule(
     }
 }
 
+fn ensure_chat_page_token(shared: &Arc<Mutex<WorkerShared>>) -> String {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.chat_page_token.is_empty() {
+        s.chat_page_token = gm_chat::state::generate_page_token();
+    }
+    s.chat_page_token.clone()
+}
+
+fn arm_chat_poll(shared: &Arc<Mutex<WorkerShared>>, worker_gen: u64, chat_id: &str, queued: bool) {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.session_gen != worker_gen {
+        return;
+    }
+    s.chat_poll = Some(ActiveChatPoll {
+        chat_id: chat_id.to_string(),
+        queued,
+        dispatch_404_grace: 0,
+        consecutive_errors: 0,
+        next_poll_at: None,
+    });
+}
+
+fn clear_chat_poll_if_matches(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    chat_id: &str,
+) {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.session_gen != worker_gen {
+        return;
+    }
+    if s.chat_poll.as_ref().is_some_and(|p| p.chat_id == chat_id) {
+        s.chat_poll = None;
+    }
+}
+
+fn clear_chat_poll_if_different(shared: &Arc<Mutex<WorkerShared>>, chat_id: &str) {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.chat_poll.as_ref().is_some_and(|p| p.chat_id != chat_id) {
+        s.chat_poll = None;
+    }
+}
+
+fn record_chat_poll_backoff(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    chat_id: &str,
+    queued_fallback: bool,
+) -> Option<Duration> {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.session_gen != worker_gen {
+        return None;
+    }
+    if let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == chat_id) {
+        p.consecutive_errors = p.consecutive_errors.saturating_add(1);
+        let delay = chat_poll_backoff_duration(p.consecutive_errors);
+        p.next_poll_at = Some(Instant::now() + delay);
+        Some(delay)
+    } else if s.active_chat_id.as_deref() == Some(chat_id) {
+        let delay = chat_poll_backoff_duration(1);
+        s.chat_poll = Some(ActiveChatPoll {
+            chat_id: chat_id.to_string(),
+            queued: queued_fallback,
+            dispatch_404_grace: 0,
+            consecutive_errors: 1,
+            next_poll_at: Some(Instant::now() + delay),
+        });
+        Some(delay)
+    } else {
+        None
+    }
+}
+
 fn update_active_chat_with_departure(shared: &Arc<Mutex<WorkerShared>>, next_chat: Option<String>) {
     let departed = {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
         let prev = s.active_chat_id.clone();
         s.active_chat_id = next_chat.clone();
+        if s.chat_poll
+            .as_ref()
+            .is_some_and(|p| next_chat.as_deref() != Some(p.chat_id.as_str()))
+        {
+            s.chat_poll = None;
+        }
         prev.filter(|p| next_chat.as_deref() != Some(p.as_str()))
     };
     if let Some(prev_id) = departed {
@@ -2378,6 +2505,12 @@ fn try_update_active_chat_with_departure(
         }
         let prev = s.active_chat_id.clone();
         s.active_chat_id = next_chat.clone();
+        if s.chat_poll
+            .as_ref()
+            .is_some_and(|p| next_chat.as_deref() != Some(p.chat_id.as_str()))
+        {
+            s.chat_poll = None;
+        }
         prev.filter(|p| next_chat.as_deref() != Some(p.as_str()))
     };
     if let Some(prev_id) = departed {
@@ -2487,6 +2620,111 @@ fn apply_chat_detail_if_accepted(
     true
 }
 
+fn poll_chat(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
+    chat_id: &str,
+) {
+    let is_queued = {
+        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.chat_poll
+            .as_ref()
+            .is_some_and(|p| p.chat_id == chat_id && p.queued)
+    };
+    if is_queued {
+        poll_queued_chat(client, handle, shared, worker_tx, chat_id);
+    } else {
+        fetch_chat_detail(client, handle, shared, worker_tx, chat_id, None, true);
+    }
+}
+
+fn poll_queued_chat(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
+    chat_id: &str,
+) {
+    let worker_gen = current_session_gen(shared);
+    if !should_apply_chat_detail(shared, worker_gen, chat_id, true) {
+        return;
+    }
+    match block_on_immediate(client.get_queue()) {
+        Ok(q) => {
+            if !should_apply_chat_detail(shared, worker_gen, chat_id, true) {
+                return;
+            }
+            if let Some(entry) = q.find_chat_entry(chat_id) {
+                let pos = entry.position;
+                let depth = q.normalized_depth(pos);
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if s.session_gen != worker_gen {
+                        return;
+                    }
+                    if let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == chat_id) {
+                        p.queued = true;
+                        p.dispatch_404_grace = 0;
+                        p.consecutive_errors = 0;
+                        p.next_poll_at = None;
+                    }
+                }
+                let cid = chat_id.to_string();
+                let shared_ui = Arc::clone(shared);
+                handle.update_if(move |s, _| {
+                    if current_session_gen(&shared_ui) != worker_gen {
+                        return false;
+                    }
+                    s.chat.update_queued_position(&cid, pos, depth)
+                });
+            } else {
+                let grace = if q.active == Some(true) { 2 } else { 0 };
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if s.session_gen != worker_gen {
+                        return;
+                    }
+                    s.chat_poll = Some(ActiveChatPoll {
+                        chat_id: chat_id.to_string(),
+                        queued: false,
+                        dispatch_404_grace: grace,
+                        consecutive_errors: 0,
+                        next_poll_at: None,
+                    });
+                }
+                let cid = chat_id.to_string();
+                let shared_ui = Arc::clone(shared);
+                handle.update_if(move |s, _| {
+                    if current_session_gen(&shared_ui) != worker_gen {
+                        return false;
+                    }
+                    s.chat.clear_queued_for_dispatch(&cid)
+                });
+                fetch_chat_detail(client, handle, shared, worker_tx, chat_id, None, true);
+            }
+        }
+        Err(err) => {
+            if current_session_gen(shared) != worker_gen {
+                return;
+            }
+            if matches!(
+                err,
+                ApiError::Unauthorized
+                    | ApiError::PasswordChangeRequired
+                    | ApiError::Maintenance { .. }
+            ) {
+                clear_chat_poll_if_matches(shared, worker_gen, chat_id);
+                report_global_error(handle, shared, err);
+            } else {
+                eprintln!("gm_android: get_queue for chat {chat_id} failed: {err}");
+                let _ = record_chat_poll_backoff(shared, worker_gen, chat_id, true);
+            }
+        }
+    }
+}
+
 fn fetch_chat_detail(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
@@ -2504,29 +2742,205 @@ fn fetch_chat_detail(
             if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
                 return;
             }
+            let queued_reply: Option<(u32, u32)> = if detail.reservation_required == Some(false) {
+                match block_on_immediate(client.get_queue()) {
+                    Ok(q) => q
+                        .find_chat_reply_entry(&cid)
+                        .map(|entry| (entry.position, q.normalized_depth(entry.position))),
+                    Err(q_err) => {
+                        if matches!(
+                            q_err,
+                            ApiError::Unauthorized
+                                | ApiError::PasswordChangeRequired
+                                | ApiError::Maintenance { .. }
+                        ) {
+                            clear_chat_poll_if_matches(shared, worker_gen, &cid);
+                            report_global_error(handle, shared, q_err);
+                            return;
+                        }
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+                return;
+            }
             if !background_refresh
                 && !try_update_active_chat_with_departure(shared, worker_gen, Some(cid.clone()))
             {
                 return;
             }
+            if queued_reply.is_some() {
+                arm_chat_poll(shared, worker_gen, &cid, true);
+            } else {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if s.session_gen == worker_gen
+                    && let Some(p) = s.chat_poll.as_mut().filter(|p| p.chat_id == cid)
+                {
+                    p.consecutive_errors = 0;
+                    p.next_poll_at = None;
+                    p.dispatch_404_grace = 0;
+                }
+            }
             let shared_ui = Arc::clone(shared);
+            let shared_poll = Arc::clone(shared);
             let mark_seen_tx = worker_tx.clone();
+            let cid_for_poll = cid.clone();
             handle.update_if(move |s, _| {
-                apply_chat_detail_if_accepted(
+                let applied = apply_chat_detail_if_accepted(
                     s,
                     &shared_ui,
                     worker_gen,
                     detail,
                     background_refresh,
                     &mark_seen_tx,
-                )
+                );
+                if !applied {
+                    return false;
+                }
+                if let Some((pos, depth)) = queued_reply {
+                    s.chat.on_queued_reply_detected(&cid_for_poll, pos, depth);
+                } else if turn_idle && !s.chat.is_queued_for(&cid_for_poll) {
+                    let mut sh = shared_poll.lock().unwrap_or_else(|p| p.into_inner());
+                    if sh.session_gen == worker_gen
+                        && sh
+                            .chat_poll
+                            .as_ref()
+                            .is_some_and(|p| p.chat_id == cid_for_poll && !p.queued)
+                    {
+                        sh.chat_poll = None;
+                    }
+                }
+                true
             });
-            if background_refresh && turn_idle {
+            if background_refresh && turn_idle && queued_reply.is_none() {
                 fetch_activity(client, handle, shared, true);
             }
         }
+        Err(err) if err.is_not_found() => {
+            let cid = chat_id.to_string();
+            let queue_res = block_on_immediate(client.get_queue());
+            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+                return;
+            }
+            match queue_res {
+                Ok(q) => {
+                    if let Some(entry) = q.find_chat_entry(&cid) {
+                        let pos = entry.position;
+                        let depth = q.normalized_depth(pos);
+                        if !background_refresh
+                            && !try_update_active_chat_with_departure(
+                                shared,
+                                worker_gen,
+                                Some(cid.clone()),
+                            )
+                        {
+                            return;
+                        }
+                        arm_chat_poll(shared, worker_gen, &cid, true);
+                        let shared_ui = Arc::clone(shared);
+                        handle.update_if(move |s, _| {
+                            if current_session_gen(&shared_ui) != worker_gen {
+                                return false;
+                            }
+                            s.chat.update_queued_position(&cid, pos, depth)
+                        });
+                        return;
+                    }
+                    if q.active == Some(true) {
+                        let consumed_grace = {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            if s.session_gen != worker_gen {
+                                return;
+                            }
+                            if let Some(p) = s
+                                .chat_poll
+                                .as_mut()
+                                .filter(|p| p.chat_id == cid && p.dispatch_404_grace > 0)
+                            {
+                                p.dispatch_404_grace -= 1;
+                                p.consecutive_errors = 0;
+                                p.next_poll_at = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if consumed_grace {
+                            return;
+                        }
+                    }
+                }
+                Err(q_err) => {
+                    if matches!(
+                        q_err,
+                        ApiError::Unauthorized
+                            | ApiError::PasswordChangeRequired
+                            | ApiError::Maintenance { .. }
+                    ) {
+                        clear_chat_poll_if_matches(shared, worker_gen, &cid);
+                        report_global_error(handle, shared, q_err);
+                        return;
+                    }
+                    let was_queued = {
+                        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.session_gen == worker_gen
+                            && s.chat_poll
+                                .as_ref()
+                                .is_some_and(|p| p.chat_id == cid && p.queued)
+                    };
+                    if was_queued {
+                        eprintln!(
+                            "gm_android: get_queue after 404 for queued chat {cid} failed transiently: {q_err}"
+                        );
+                        let _ = record_chat_poll_backoff(shared, worker_gen, &cid, true);
+                        return;
+                    }
+                }
+            }
+            let departed = {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if s.session_gen != worker_gen {
+                    return;
+                }
+                if s.chat_poll.as_ref().is_some_and(|p| p.chat_id == cid) {
+                    s.chat_poll = None;
+                }
+                if s.active_chat_id.as_deref() == Some(cid.as_str()) {
+                    s.active_chat_id = None;
+                    Some(cid.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(prev_id) = departed {
+                notify_chat_departed(&prev_id);
+            }
+            let shared_ui = Arc::clone(shared);
+            handle.update_if(move |s, _| {
+                if current_session_gen(&shared_ui) != worker_gen {
+                    return false;
+                }
+                let locale = s.locale;
+                s.chat.on_conversation_unavailable(&cid, locale)
+            });
+        }
         Err(err) => {
             eprintln!("gm_android: get_chat({chat_id}) failed: {err}");
+            if background_refresh {
+                if matches!(
+                    err,
+                    ApiError::Unauthorized
+                        | ApiError::PasswordChangeRequired
+                        | ApiError::Maintenance { .. }
+                ) {
+                    clear_chat_poll_if_matches(shared, worker_gen, chat_id);
+                } else {
+                    let _ = record_chat_poll_backoff(shared, worker_gen, chat_id, false);
+                }
+            }
             report_global_error(handle, shared, err);
         }
     }
@@ -2714,6 +3128,7 @@ fn dispatch_command(
                             reset_cb.store(true, Ordering::Release);
                             let mut sh = shared_ui.lock().unwrap_or_else(|p| p.into_inner());
                             sh.active_chat_id = None;
+                            sh.chat_poll = None;
                             true
                         } else {
                             s.chat_away_since_secs = None;
@@ -2733,6 +3148,7 @@ fn dispatch_command(
             }
         }
         AppCommand::StartInitializeChat => {
+            let worker_gen = current_session_gen(shared);
             let req = ChatStartRequest {
                 id: gm_chat::state::generate_page_token(),
                 mode: ChatMode::Initialize,
@@ -2742,19 +3158,35 @@ fn dispatch_command(
             };
             match block_on_immediate(client.start_chat(&req)) {
                 Ok(receipt) => {
+                    if current_session_gen(shared) != worker_gen {
+                        return;
+                    }
                     let chat_id = receipt.chat.clone();
+                    let queued = receipt.queued;
                     handle.update_if(move |s, _| {
                         s.chat.on_send_succeeded_for_origin(None, &receipt);
                         true
                     });
-                    if !chat_id.is_empty() {
-                        fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
+                    if !chat_id.is_empty()
+                        && try_update_active_chat_with_departure(
+                            shared,
+                            worker_gen,
+                            Some(chat_id.clone()),
+                        )
+                    {
+                        arm_chat_poll(shared, worker_gen, &chat_id, queued);
+                        if !queued {
+                            fetch_chat_detail(
+                                client, handle, shared, worker_tx, &chat_id, None, false,
+                            );
+                        }
                     }
                 }
                 Err(err) => report_global_error(handle, shared, err),
             }
         }
         AppCommand::OpenChat { chat_id } => {
+            clear_chat_poll_if_different(shared, &chat_id);
             fetch_chat_list(client, handle, shared, worker_tx, Some(&chat_id));
         }
         AppCommand::FetchBootstrap { page } => {
@@ -3569,6 +4001,7 @@ fn dispatch_chat_action(
 ) {
     match action {
         ChatAction::SelectChat(chat_id) => {
+            clear_chat_poll_if_different(shared, &chat_id);
             fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
         }
         ChatAction::StartNewChat => {
@@ -3597,13 +4030,8 @@ fn dispatch_chat_action(
             text,
             attachment_ids,
         } => {
-            let page_token = {
-                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                if s.chat_page_token.is_empty() {
-                    s.chat_page_token = gm_chat::state::generate_page_token();
-                }
-                s.chat_page_token.clone()
-            };
+            let worker_gen = current_session_gen(shared);
+            let page_token = ensure_chat_page_token(shared);
             let msg_id = gm_chat::state::generate_page_token();
             let origin_chat_id = chat_id.clone();
             let result = match chat_id {
@@ -3629,11 +4057,15 @@ fn dispatch_chat_action(
             };
             match result {
                 Ok(receipt) => {
+                    if current_session_gen(shared) != worker_gen {
+                        return;
+                    }
                     let cid = if !receipt.chat.is_empty() {
                         receipt.chat.clone()
                     } else {
                         origin_chat_id.clone().unwrap_or_default()
                     };
+                    let queued = receipt.queued;
                     let origin_for_ui = origin_chat_id.clone();
                     handle.update_if(move |s, _| {
                         s.chat
@@ -3649,7 +4081,19 @@ fn dispatch_chat_action(
                         active == origin_chat_id || active.as_deref() == Some(cid.as_str())
                     };
                     if !cid.is_empty() && still_on_origin {
-                        fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
+                        if !try_update_active_chat_with_departure(
+                            shared,
+                            worker_gen,
+                            Some(cid.clone()),
+                        ) {
+                            return;
+                        }
+                        arm_chat_poll(shared, worker_gen, &cid, queued);
+                        if !queued {
+                            fetch_chat_detail(
+                                client, handle, shared, worker_tx, &cid, None, false,
+                            );
+                        }
                     }
                     refresh_widgets_via_sync();
                 }
@@ -3669,13 +4113,42 @@ fn dispatch_chat_action(
             request_id,
             answers,
         } => {
+            let worker_gen = current_session_gen(shared);
+            let page_token = ensure_chat_page_token(shared);
             let req = FormReplyRequest {
                 answer: answers,
-                page: None,
+                page: Some(page_token),
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => {
-                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false)
+                Ok(receipt) => {
+                    if current_session_gen(shared) != worker_gen {
+                        return;
+                    }
+                    let queued = receipt.queued;
+                    let cid_ui = chat_id.clone();
+                    let req_id_ui = request_id.clone();
+                    let shared_ui = Arc::clone(shared);
+                    handle.update_if(move |s, _| {
+                        if current_session_gen(&shared_ui) != worker_gen {
+                            return false;
+                        }
+                        s.chat
+                            .on_form_reply_succeeded_with_receipt(&cid_ui, &req_id_ui, &receipt);
+                        true
+                    });
+                    let still_active = {
+                        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.session_gen == worker_gen
+                            && s.active_chat_id.as_deref() == Some(chat_id.as_str())
+                    };
+                    if still_active {
+                        arm_chat_poll(shared, worker_gen, &chat_id, queued);
+                        if !queued {
+                            fetch_chat_detail(
+                                client, handle, shared, worker_tx, &chat_id, None, false,
+                            );
+                        }
+                    }
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -3692,10 +4165,39 @@ fn dispatch_chat_action(
             request_id,
             decision,
         } => {
+            let worker_gen = current_session_gen(shared);
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => {
-                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false)
+                Ok(receipt) => {
+                    if current_session_gen(shared) != worker_gen {
+                        return;
+                    }
+                    let queued = receipt.queued;
+                    let cid_ui = chat_id.clone();
+                    let req_id_ui = request_id.clone();
+                    let shared_ui = Arc::clone(shared);
+                    handle.update_if(move |s, _| {
+                        if current_session_gen(&shared_ui) != worker_gen {
+                            return false;
+                        }
+                        s.chat.on_permission_reply_succeeded_with_receipt(
+                            &cid_ui, &req_id_ui, &receipt,
+                        );
+                        true
+                    });
+                    let still_active = {
+                        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.session_gen == worker_gen
+                            && s.active_chat_id.as_deref() == Some(chat_id.as_str())
+                    };
+                    if still_active {
+                        arm_chat_poll(shared, worker_gen, &chat_id, queued);
+                        if !queued {
+                            fetch_chat_detail(
+                                client, handle, shared, worker_tx, &chat_id, None, false,
+                            );
+                        }
+                    }
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -4858,5 +5360,439 @@ mod tests {
             }
             MediaTask::Shutdown => panic!("unexpected shutdown"),
         }
+    }
+
+    fn make_chat_test_harness(
+        origin: &str,
+    ) -> (
+        GoodMorningClient<AndroidHttpTransport>,
+        AppHandle<GoodMorningAppState>,
+        rune::Runtime<GoodMorningAppState>,
+        Arc<Mutex<WorkerShared>>,
+        Sender<WorkerMsg>,
+        Receiver<WorkerMsg>,
+    ) {
+        let spec = rune::AppSpec::new(
+            "ChatTest",
+            (390.0, 844.0),
+            || GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En),
+            |_, _| rune::el(),
+        );
+        let app = rune::App::new(spec);
+        let handle = app.handle();
+        let rt = app.headless_runtime((390.0, 844.0), rune::Env::default());
+        let transport = AndroidHttpTransport::with_persist_hook(
+            origin,
+            "UA".to_string(),
+            None,
+            Some("goodmorning_session=test".to_string()),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let client = GoodMorningClient::new(transport);
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let (tx, rx) = mpsc::channel();
+        (client, handle, rt, shared, tx, rx)
+    }
+
+    fn serve_http_sequence(
+        listener: std::net::TcpListener,
+        responses: Vec<(&'static str, &'static str, String)>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (expected, status, body) in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                assert!(
+                    first_line.contains(expected),
+                    "expected request matching {expected:?}, got: {first_line}"
+                );
+                seen.push(first_line);
+                let hdr = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(hdr.as_bytes()).unwrap();
+                stream.write_all(body.as_bytes()).unwrap();
+            }
+            seen
+        })
+    }
+
+    #[test]
+    fn queued_new_chat_polls_queue_then_transitions_to_detail() {
+        use std::net::TcpListener;
+
+        let chat_id = "a".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let post_body = serde_json::json!({
+            "chat": chat_id,
+            "queued": true,
+            "position": 2,
+            "depth": 3
+        })
+        .to_string();
+        let queue_still_in = serde_json::json!({
+            "queue": [{ "work": "chat", "position": 1, "chat": chat_id }],
+            "depth": 2,
+            "active": true
+        })
+        .to_string();
+        let queue_dispatched = serde_json::json!({
+            "queue": [],
+            "depth": 0,
+            "active": true
+        })
+        .to_string();
+        let detail_ready = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "idle",
+            "messages": [{ "id": "m1", "role": "assistant", "text": "Hello back!" }]
+        })
+        .to_string();
+        let activity_empty = serde_json::json!({ "activity": [] }).to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                ("POST /api/chats ", "202 Accepted", post_body),
+                ("GET /api/queue ", "200 OK", queue_still_in),
+                ("GET /api/queue ", "200 OK", queue_dispatched),
+                ("GET /api/chats/", "200 OK", detail_ready),
+                ("GET /api/activity ", "200 OK", activity_empty),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        dispatch_chat_action(
+            &client,
+            &handle,
+            &shared,
+            &tx,
+            ChatAction::SendMessage {
+                chat_id: None,
+                text: "Hi!".to_string(),
+                attachment_ids: Vec::new(),
+            },
+        );
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.chat.active_chat_id.as_deref(),
+            Some(chat_id.as_str())
+        );
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 2,
+                depth: 3,
+            }
+        );
+        {
+            let sh = shared.lock().unwrap();
+            assert_eq!(sh.active_chat_id.as_deref(), Some(chat_id.as_str()));
+            let poll = sh.chat_poll.as_ref().expect("chat_poll must be armed");
+            assert!(poll.queued);
+            assert_eq!(poll.chat_id, chat_id);
+        }
+
+        // Poll 1: still queued -> updates position/depth via GET /api/queue without hitting GET /api/chats/<id>.
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 1,
+                depth: 2,
+            }
+        );
+        assert!(rt.state.chat.error_banner.is_none());
+
+        // Poll 2: left queue -> clears queued flag, fetches GET /api/chats/<id>, applies messages, clears chat_poll.
+        poll_chat(&client, &handle, &shared, &tx, &chat_id);
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Idle
+        );
+        assert!(
+            rt.state
+                .chat
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.messages.len() == 1)
+        );
+        assert!(shared.lock().unwrap().chat_poll.is_none());
+
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn fetch_chat_detail_404_while_queued_restores_queue_state_without_error() {
+        use std::net::TcpListener;
+
+        let chat_id = "b".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let queue_body = serde_json::json!({
+            "queue": [{ "work": "chat", "position": 2, "chat": chat_id }],
+            "depth": 4,
+            "active": true
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "GET /api/chats/",
+                    "404 Not Found",
+                    r#"{"error":"Edition or request unavailable"}"#.to_string(),
+                ),
+                ("GET /api/queue ", "200 OK", queue_body),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        shared.lock().unwrap().active_chat_id = Some(chat_id.clone());
+
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, true);
+        rt.frame(0.0);
+
+        assert_eq!(
+            rt.state.chat.active_chat_id.as_deref(),
+            Some(chat_id.as_str())
+        );
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 2,
+                depth: 4,
+            }
+        );
+        assert!(
+            rt.state.chat.error_banner.is_none(),
+            "404 while queued must not surface an error banner"
+        );
+        let sh = shared.lock().unwrap();
+        assert_eq!(
+            sh.chat_poll.as_ref().map(|p| (&p.chat_id, p.queued)),
+            Some((&chat_id, true))
+        );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_chat_detail_404_when_absent_from_queue_resets_chat_with_unavailable_banner() {
+        use std::net::TcpListener;
+
+        let chat_id = "c".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "GET /api/chats/",
+                    "404 Not Found",
+                    r#"{"error":"Edition or request unavailable"}"#.to_string(),
+                ),
+                (
+                    "GET /api/queue ",
+                    "200 OK",
+                    r#"{"queue":[],"depth":0,"active":false}"#.to_string(),
+                ),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        rt.state.chat.update_queued_position(&chat_id, 1, 1);
+        {
+            let mut sh = shared.lock().unwrap();
+            sh.active_chat_id = Some(chat_id.clone());
+            sh.chat_poll = Some(ActiveChatPoll {
+                chat_id: chat_id.clone(),
+                queued: false,
+                dispatch_404_grace: 0,
+                consecutive_errors: 0,
+                next_poll_at: None,
+            });
+        }
+
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, true);
+        rt.frame(0.0);
+
+        assert!(rt.state.chat.active_chat_id.is_none());
+        assert!(!rt.state.chat.is_queued_for(&chat_id));
+        assert_eq!(
+            rt.state.chat.error_banner.as_deref(),
+            Some("This conversation is no longer available. Start a new one.")
+        );
+        let sh = shared.lock().unwrap();
+        assert!(sh.active_chat_id.is_none());
+        assert!(sh.chat_poll.is_none());
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn queued_form_and_permission_replies_and_reservation_false_detection() {
+        use std::net::TcpListener;
+
+        let chat_id = "d".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let form_202 = serde_json::json!({
+            "chat": chat_id,
+            "queued": true,
+            "position": 1,
+            "depth": 2
+        })
+        .to_string();
+        let perm_202 = serde_json::json!({
+            "chat": chat_id,
+            "queued": true,
+            "position": 3,
+            "depth": 4
+        })
+        .to_string();
+        let detail_with_form = serde_json::json!({
+            "chat": chat_id,
+            "mode": "secretary",
+            "state": "idle",
+            "reservation_required": false,
+            "messages": [],
+            "forms": [{
+                "id": "form1",
+                "title": "Pick one",
+                "questions": []
+            }]
+        })
+        .to_string();
+        let queue_reply = serde_json::json!({
+            "queue": [{ "work": "reply", "position": 2, "chat": chat_id }],
+            "depth": 3,
+            "active": true
+        })
+        .to_string();
+
+        let server = serve_http_sequence(
+            listener,
+            vec![
+                (
+                    "POST /api/chats/",
+                    "202 Accepted",
+                    form_202,
+                ),
+                (
+                    "POST /api/chats/",
+                    "202 Accepted",
+                    perm_202,
+                ),
+                ("GET /api/chats/", "200 OK", detail_with_form),
+                ("GET /api/queue ", "200 OK", queue_reply),
+            ],
+        );
+
+        let (client, handle, mut rt, shared, tx, _rx) = make_chat_test_harness(&origin);
+        rt.state.chat.select_chat(&chat_id);
+        shared.lock().unwrap().active_chat_id = Some(chat_id.clone());
+
+        // 1. Queued form reply (202) arms queued polling and enters Queued state.
+        dispatch_chat_action(
+            &client,
+            &handle,
+            &shared,
+            &tx,
+            ChatAction::SubmitFormReply {
+                chat_id: chat_id.clone(),
+                request_id: "form1".to_string(),
+                answers: std::collections::BTreeMap::from([(
+                    "choice".to_string(),
+                    serde_json::json!("a"),
+                )]),
+            },
+        );
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 1,
+                depth: 2,
+            }
+        );
+        assert!(
+            shared
+                .lock()
+                .unwrap()
+                .chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == chat_id && p.queued)
+        );
+
+        // 2. Queued permission reply (202) arms queued polling and updates position/depth.
+        dispatch_chat_action(
+            &client,
+            &handle,
+            &shared,
+            &tx,
+            ChatAction::SubmitPermissionReply {
+                chat_id: chat_id.clone(),
+                request_id: "perm1".to_string(),
+                decision: gm_core::chat::PermissionDecision::Once,
+            },
+        );
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 3,
+                depth: 4,
+            }
+        );
+
+        // 3. Detail with reservation_required == false + queued reply hides pending form & enters Queued.
+        shared.lock().unwrap().chat_poll = None;
+        fetch_chat_detail(&client, &handle, &shared, &tx, &chat_id, None, true);
+        rt.frame(0.2);
+        assert!(
+            rt.state
+                .chat
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.forms.is_empty()),
+            "pending form must be hidden when reply is already queued"
+        );
+        assert_eq!(
+            rt.state.chat.turn_status,
+            gm_chat::state::ChatTurnStatus::Queued {
+                position: 2,
+                depth: 3,
+            }
+        );
+        assert!(
+            shared
+                .lock()
+                .unwrap()
+                .chat_poll
+                .as_ref()
+                .is_some_and(|p| p.chat_id == chat_id && p.queued)
+        );
+
+        server.join().unwrap();
     }
 }
