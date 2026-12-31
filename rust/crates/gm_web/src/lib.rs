@@ -10,6 +10,7 @@
 //! - Lazy per-asset image loading and pure-Rust scaled APNG decoding for the active desk variant,
 //! - Complete live `AppCommand` execution against GoodMorning's Python server JSON APIs.
 
+pub mod chat_poll;
 pub mod routing;
 
 /// Compares two [`gm_core::briefing::BriefingJob`] snapshots for any visually relevant change
