@@ -289,7 +289,7 @@ class DispatchModelTests(unittest.TestCase):
         error.exception.close()
         self.assertEqual(legacy.read_bytes(), original)
 
-    def test_model_switch_failure_leaves_dispatch_uncertain(self):
+    def test_model_switch_failure_stops_without_dispatch(self):
         root = self.root()
         chamber = FakeChamber()
         real_request = chamber.request
@@ -313,7 +313,7 @@ class DispatchModelTests(unittest.TestCase):
         }
         with selected_language("en"), selected_model("muse-ember"):
             app.dispatch(record)
-        self.assertEqual(record["state"], "uncertain")
+        self.assertEqual(record["state"], "stopped")
         self.assertFalse(chamber.sent.is_set())
 
 

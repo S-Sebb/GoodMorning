@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import platform
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from goodmorning.paths import ROOT
@@ -129,6 +131,45 @@ class Supervisor:
             self.open += change
             self.last = time.monotonic()
 
+    def wait_ready(self, timeout=18):
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.stopping or self.process.poll() is not None:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                self.bridge.request("/api/info", timeout=min(2, remaining))
+                return not self.stopping and self.process.poll() is None
+            except HTTPError as error:
+                try:
+                    if error.code != 503:
+                        return False
+                    raw = error.read(4096)
+                except (OSError, http.client.HTTPException):
+                    raw = b""
+                finally:
+                    error.close()
+                if raw:
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, TypeError, UnicodeError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("code") in (
+                        "service_failed",
+                        "service_stopping",
+                    ):
+                        return False
+            except (OSError, http.client.HTTPException, ValueError):
+                pass
+            if self.stopping or self.process.poll() is not None:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+
     def upstream(self):
         deadline = time.monotonic() + 30
         while True:
@@ -187,6 +228,10 @@ class Supervisor:
             return False  # An unanswered check never stops running work.
 
     def run(self, check=30):
+        if not self.wait_ready():
+            self.stop()
+            return 1
+        self.touch()
         threading.Thread(target=self.accept, daemon=True).start()
         while self.process.poll() is None:
             if self.quiet():
@@ -205,6 +250,7 @@ class Supervisor:
         return 0
 
     def stop(self, *_):
+        self.stopping = True
         self.process.terminate()
         try:
             self.process.wait(20)

@@ -60,6 +60,7 @@ from .avatar_images import (
 from .bridge_json import read_json
 from .briefing_chat import (
     AVATAR_FILES,
+    DELIVERY_GRACE,
     DROPPED_BODY_BYTES,
     Chats,
     avatar_id,
@@ -90,6 +91,50 @@ from .release import acknowledge_version, release_info
 from .session_inventory import job_session_title
 
 DROPPED_ROUTE = re.compile(r"/api/chats/([a-f0-9]{32})/dropped")
+ENGINE_UNREADY_CODES = ("service_starting", "service_stopping", "service_failed")
+
+
+def _log_dispatch_failure(phase, error):
+    """Log safe failure metadata without prompt text or raw exception messages."""
+    if isinstance(error, HTTPError):
+        logging.getLogger(__name__).warning(
+            "briefing_dispatch_failed phase=%s error=%s status=%s",
+            phase,
+            type(error).__name__,
+            error.code,
+        )
+        try:
+            error.close()
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        logging.getLogger(__name__).warning(
+            "briefing_dispatch_failed phase=%s error=%s",
+            phase,
+            type(error).__name__,
+        )
+
+
+def is_engine_unready_error(error):
+    """True when the engine lifecycle gate returned HTTP 503 before accepting the request."""
+    if not isinstance(error, HTTPError) or error.code != 503:
+        return False
+    try:
+        raw = error.read(4096)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        try:
+            error.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if not raw:
+        return False
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError, UnicodeError):
+        return False
+    return isinstance(payload, dict) and payload.get("code") in ENGINE_UNREADY_CODES
 
 
 # Waiting-page labels for the step the job helper recorded: collecting a section's
@@ -357,6 +402,7 @@ class BrowserApp:
         for job in self.jobs.values():
             if job["state"] == "starting":
                 job["state"] = "uncertain"
+                job["uncertain_since"] = time.time()
             elif job["state"] == "preflight" and not job.get("session"):
                 # Only a saved question survives a restart. Anything else was
                 # interrupted before dispatch, sent nothing and can be restarted.
@@ -664,6 +710,8 @@ class BrowserApp:
             job["generation_started_at"] = timestamp(started)
             if self.preflight:
                 job.update(state="preflight")
+            else:
+                self._begin_starting(job)
             self.jobs[key] = job
             self.save_jobs()  # Record intent before any upstream side effect.
             if self.preflight:
@@ -697,7 +745,7 @@ class BrowserApp:
             if context is None:
                 job["state"] = "stopped"
             elif dispatch:
-                job["state"] = "starting"
+                self._begin_starting(job)
             # A job waiting for an answer keeps its saved `preflight` state.
             if context is None or dispatch:
                 try:
@@ -741,6 +789,32 @@ class BrowserApp:
         label = "准备回执" if job.get("language") == "zh-CN" else "Prepare receipt"
         return f"{prompt}\n{label}: {json.dumps(receipt, ensure_ascii=False, separators=(',', ':'))}"
 
+    @staticmethod
+    def _begin_starting(job, *, question=None):
+        """Record pre-send intent atomically before launching a background send."""
+        job["state"] = "starting"
+        job["pending_send"] = False
+        job["dispatch_nonce"] = secrets.token_hex(8)
+        job.pop("prompt_hash", None)
+        job.pop("prompt_needed", None)
+        job.pop("uncertain_since", None)
+        if question is not None:
+            job["uncertain_question"] = question["id"]
+        else:
+            job.pop("uncertain_question", None)
+
+    @staticmethod
+    def _clear_dispatch_tracking(job):
+        for field in (
+            "pending_send",
+            "dispatch_nonce",
+            "prompt_hash",
+            "prompt_needed",
+            "uncertain_since",
+            "uncertain_question",
+        ):
+            job.pop(field, None)
+
     def dispatch(self, job):
         try:
             result = self.chamber.control(
@@ -758,32 +832,80 @@ class BrowserApp:
             with self.lock:
                 job["session"] = session
                 self.save_jobs()
+        except Exception as error:  # noqa: BLE001
+            _log_dispatch_failure("session.create", error)
+            with self.lock:
+                job["state"] = "stopped"
+                self._clear_dispatch_tracking(job)
+                self.save_jobs()
+            return
+        try:
             site_models.apply_to_session(
                 self.chamber, session, job.get("model", site_models.DEFAULT)
             )
-            try:
-                prompt = self.prepared_prompt(job)
-            except Exception as error:  # noqa: BLE001
-                # Nothing was sent: stop with a definite state instead of a model run without its receipt.
-                logging.getLogger(__name__).warning(
-                    "briefing_prepare_failed (%s)", type(error).__name__
+        except Exception as error:  # noqa: BLE001
+            _log_dispatch_failure("apply_to_session", error)
+            with self.lock:
+                job["state"] = "stopped"
+                self._clear_dispatch_tracking(job)
+                self.save_jobs()
+            return
+        try:
+            prompt = self.prepared_prompt(job)
+        except Exception as error:  # noqa: BLE001
+            # Nothing was sent: stop with a definite state instead of a model run without its receipt.
+            logging.getLogger(__name__).warning(
+                "briefing_prepare_failed (%s)", type(error).__name__
+            )
+            with self.lock:
+                job["state"] = "stopped"
+                self._clear_dispatch_tracking(job)
+                self.save_jobs()
+            return
+        prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
+        try:
+            with self.lock:
+                job["prompt_hash"] = prompt_hash
+                job["prompt_needed"] = (
+                    job.get("delivered_hashes", []).count(prompt_hash) + 1
                 )
-                with self.lock:
-                    job["state"] = "stopped"
+                job["pending_send"] = True
+                job.setdefault("dispatch_nonce", secrets.token_hex(8))
+                job.pop("uncertain_question", None)
+                self.save_jobs()
+        except OSError as error:
+            _log_dispatch_failure("session.prepare_save", error)
+            with self.lock:
+                job["state"] = "stopped"
+                self._clear_dispatch_tracking(job)
+                try:
                     self.save_jobs()
-                return
+                except OSError:
+                    pass
+            return
+        try:
             dispatched = self.chamber.control(
                 "session.send", sessionId=session, prompt=prompt
             )
             if dispatched.get("promptDispatched") is not True:
                 raise ValueError("Prompt dispatch was not confirmed")
+        except Exception as error:  # noqa: BLE001
+            unready = is_engine_unready_error(error)
+            _log_dispatch_failure("session.send", error)
             with self.lock:
-                job.update(state="running", running_at=time.time())
-                self.save_jobs()
-        except Exception:  # noqa: BLE001
-            with self.lock:
-                job["state"] = "uncertain"
+                if unready:
+                    job["state"] = "stopped"
+                    self._clear_dispatch_tracking(job)
+                else:
+                    job["state"] = "uncertain"
+                    job["uncertain_since"] = time.time()
                 self.save_jobs()  # Never blindly replay a possibly dispatched request.
+            return
+        with self.lock:
+            job.update(state="running", running_at=time.time())
+            job.setdefault("delivered_hashes", []).append(prompt_hash)
+            self._clear_dispatch_tracking(job)
+            self.save_jobs()
 
     def regenerate(self, body):
         """Replace only an explicitly confirmed, quiescent edition; never erase its records."""
@@ -945,7 +1067,10 @@ class BrowserApp:
                             **current,
                             "state": "superseded",
                         }
-                    job["state"] = "preflight" if context["awaiting"] else "starting"
+                    if context["awaiting"]:
+                        job["state"] = "preflight"
+                    else:
+                        self._begin_starting(job)
                     self.jobs[key] = job
                     self.save_jobs()  # Commit the new owner before any dispatch; old helpers now refuse writes.
                     if job["state"] == "starting":
@@ -1089,10 +1214,11 @@ class BrowserApp:
                         live.update(state="stopped", recovery_request=body["id"])
                         self.save_jobs()
                         return {"job": identifier}
-                    live.update(
-                        recovery_request=body["id"],
-                        state="preflight" if context["awaiting"] else "starting",
-                    )
+                    live["recovery_request"] = body["id"]
+                    if context["awaiting"]:
+                        live["state"] = "preflight"
+                    else:
+                        self._begin_starting(live)
                     self.save_jobs()
                     if live["state"] == "starting":
                         threading.Thread(
@@ -1137,7 +1263,8 @@ class BrowserApp:
                             "A request may still be running. Ask your administrator to check it; it won’t be sent again."
                         )
                     previous = live["state"]
-                    live.update(state="starting", recovery_request=body["id"])
+                    live["recovery_request"] = body["id"]
+                    self._begin_starting(live)
                     self.save_jobs()  # Record intent before sending to the existing session.
                     threading.Thread(
                         target=self.continue_session,
@@ -1216,13 +1343,31 @@ class BrowserApp:
                 if question
                 else ""
             )
-        except Exception:  # noqa: BLE001
+            prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
+            with self.lock:
+                job["prompt_hash"] = prompt_hash
+                job["prompt_needed"] = (
+                    job.get("delivered_hashes", []).count(prompt_hash) + 1
+                )
+                job["pending_send"] = True
+                job.setdefault("dispatch_nonce", secrets.token_hex(8))
+                if question:
+                    job["uncertain_question"] = question["id"]
+                else:
+                    job.pop("uncertain_question", None)
+                self.save_jobs()
+        except Exception as error:  # noqa: BLE001
             # Nothing was sent, so this is not an uncertain dispatch: the question waits for the user again.
+            _log_dispatch_failure("continue.prepare", error)
             with self.lock:
                 job["state"] = previous
+                self._clear_dispatch_tracking(job)
                 if question:
-                    del question["answer"]
-                self.save_jobs()
+                    question.pop("answer", None)
+                try:
+                    self.save_jobs()
+                except OSError:
+                    pass
             return
         try:
             result = self.chamber.control(
@@ -1230,13 +1375,25 @@ class BrowserApp:
             )
             if result.get("promptDispatched") is not True:
                 raise ValueError("Continuation was not confirmed")
-            state = "running"
-        except Exception:  # noqa: BLE001
-            state = "uncertain"
+        except Exception as error:  # noqa: BLE001
+            unready = is_engine_unready_error(error)
+            _log_dispatch_failure("continue.send", error)
+            with self.lock:
+                if unready:
+                    job["state"] = previous
+                    self._clear_dispatch_tracking(job)
+                    if question:
+                        question.pop("answer", None)
+                else:
+                    job["state"] = "uncertain"
+                    job["uncertain_since"] = time.time()
+                self.save_jobs()
+            return
         with self.lock:
-            job["state"] = state
-            if state == "running":
-                job["running_at"] = time.time()
+            job["state"] = "running"
+            job["running_at"] = time.time()
+            job.setdefault("delivered_hashes", []).append(prompt_hash)
+            self._clear_dispatch_tracking(job)
             self.save_jobs()
 
     def job(self, identifier):
@@ -1358,11 +1515,118 @@ class BrowserApp:
             }
         return None
 
+    def settle_uncertain(self, identifier):
+        """Resolve uncertain delivery from the engine's transcript without replaying it."""
+        with self.lock:
+            live = next(
+                (entry for entry in self.jobs.values() if entry["id"] == identifier),
+                None,
+            )
+            if not live or live["state"] != "uncertain":
+                return
+            key = live["date"] + "." + live["kind"]
+            if self.jobs.get(key) is not live:
+                return
+            session = live.get("session")
+            prompt_hash = live.get("prompt_hash")
+            needed = live.get("prompt_needed", 1)
+            pending_send = live.get("pending_send")
+            attempt = live.get("dispatch_nonce")
+            waited = time.time() - live.get("uncertain_since", 0)
+        if not session or pending_send is False:
+            with self.lock:
+                current = self.jobs.get(key)
+                if (
+                    current is not live
+                    or current["id"] != identifier
+                    or current["state"] != "uncertain"
+                    or current.get("dispatch_nonce") != attempt
+                ):
+                    return
+                pending_question = current.get("uncertain_question")
+                self._clear_dispatch_tracking(current)
+                reopened = False
+                if pending_question:
+                    for entry in current.get("questions", []):
+                        if entry["id"] == pending_question:
+                            entry.pop("answer", None)
+                            reopened = True
+                            break
+                current["state"] = "running" if reopened else "stopped"
+                self.save_jobs()
+            return
+        if not self.chamber:
+            return
+        try:
+            page = self.chamber.request(
+                f"/api/session/{session}/message?type=user&limit=200&order=desc"
+            )
+            entries = page["data"]
+            if prompt_hash:
+                delivered = (
+                    sum(
+                        entry.get("type") == "user"
+                        and isinstance(entry.get("text"), str)
+                        and hashlib.sha256(entry["text"].strip().encode()).hexdigest()
+                        == prompt_hash
+                        for entry in entries
+                    )
+                    >= needed
+                )
+            elif pending_send is None:
+                delivered = any(entry.get("type") == "user" for entry in entries)
+            else:
+                delivered = False
+            if not delivered:
+                engine_state = self.chamber.control(
+                    "session.status", sessionId=session
+                )["sessionStatus"]["type"]
+                if engine_state != "idle" or waited < DELIVERY_GRACE:
+                    return
+        except Exception as error:  # noqa: BLE001
+            if isinstance(error, HTTPError):
+                try:
+                    error.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        with self.lock:
+            current = self.jobs.get(key)
+            if (
+                current is not live
+                or current["id"] != identifier
+                or current["state"] != "uncertain"
+                or current.get("dispatch_nonce") != attempt
+            ):
+                return
+            pending_question = current.get("uncertain_question")
+            self._clear_dispatch_tracking(current)
+            if delivered:
+                current["state"] = "running"
+                current["running_at"] = current.get("running_at") or time.time()
+                if prompt_hash:
+                    current.setdefault("delivered_hashes", []).append(prompt_hash)
+            else:
+                reopened = False
+                if pending_question:
+                    for entry in current.get("questions", []):
+                        if entry["id"] == pending_question:
+                            entry.pop("answer", None)
+                            reopened = True
+                            break
+                current["state"] = "running" if reopened else "stopped"
+            self.save_jobs()
+
     def status(self, identifier):
         # One snapshot: preflight may finish or fail between two separate reads.
         with self.lock:
             job = self.job(identifier)
             preparing = identifier in self.preparing
+        if job["state"] == "uncertain" and not preparing:
+            self.settle_uncertain(identifier)
+            with self.lock:
+                job = self.job(identifier)
+                preparing = identifier in self.preparing
         if job["state"] == "superseded":
             return {
                 "state": "stopped",
@@ -1529,7 +1793,7 @@ class BrowserApp:
         result.update(self.activity(identifier, checkpoint, job["kind"]) or {})
         if job.get("running_at"):
             result["elapsed"] = max(0, int(time.time() - job["running_at"]))
-        if job.get("session") and self.chamber:
+        if job.get("session") and self.chamber and job["state"] != "stopped":
             try:
                 forms, permissions = self.chamber.pending(job["session"])
                 self.park(identifier, job["session"], forms)
@@ -1547,7 +1811,12 @@ class BrowserApp:
                         "session.status", sessionId=job["session"]
                     )["sessionStatus"]["type"]
                 )
-            except Exception:  # noqa: BLE001
+            except Exception as error:  # noqa: BLE001
+                if isinstance(error, HTTPError):
+                    try:
+                        error.close()
+                    except Exception:  # noqa: BLE001
+                        pass
                 result.update(
                     state="uncertain",
                     label="The secretary connection is unavailable. Completed preview sections remain readable; ask your administrator to check the conversation.",
@@ -1558,34 +1827,32 @@ class BrowserApp:
                 result.update(state="waiting", label="Your secretary needs your answer")
                 if job["state"] not in ("starting", "uncertain"):
                     result["reservation_required"] = False
-            else:
-                if state == "idle" and job["state"] == "running":
-                    reason = verified() if saved else "invalid"
-                    if reason == "ready":
-                        return complete()  # Saved just after this poll's first check.
-                    else:
-                        replacement = "replacement" in job
-                        result.update(
-                            state="stopped",
-                            label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                            if replacement
-                            else mismatch
-                            if reason == "foreign"
-                            else invalid
-                            if saved
-                            else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help.",
-                        )
-                elif state == "idle" and job["state"] == "stopped":
-                    # Code's prepare failed before anything was sent to this session.
+            elif state == "idle" and job["state"] == "running":
+                reason = verified() if saved else "invalid"
+                if reason == "ready":
+                    return complete()  # Saved just after this poll's first check.
+                else:
+                    replacement = "replacement" in job
                     result.update(
+                        state="stopped",
                         label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                        if "replacement" in job
-                        else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help."
+                        if replacement
+                        else mismatch
+                        if reason == "foreign"
+                        else invalid
+                        if saved
+                        else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help.",
                     )
-        elif job.get("session"):
+        elif job.get("session") and job["state"] != "stopped":
             result.update(
                 state="uncertain",
                 label="The secretary is not connected. Completed preview sections remain readable; ask your administrator to check the conversation.",
+            )
+        elif job["state"] == "stopped":
+            result.update(
+                label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
+                if "replacement" in job
+                else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help."
             )
         if result["state"] == "uncertain":
             result["label"] = (
@@ -1642,7 +1909,10 @@ class BrowserApp:
                         "This feedback form changed; review the current task list"
                     )
                 context = answer(self.runtime, live, body["answer"])
-                live["state"] = "stopped" if context.get("cancelled") else "starting"
+                if context.get("cancelled"):
+                    live["state"] = "stopped"
+                else:
+                    self._begin_starting(live)
                 self.save_jobs()
                 if live["state"] == "starting":
                     threading.Thread(
@@ -1682,7 +1952,8 @@ class BrowserApp:
                 ):
                     raise ValueError("Wait for the briefing to settle before answering")
                 question["answer"] = valid_answer(question["form"], body.get("answer"))
-                previous, live["state"] = live["state"], "starting"
+                previous = live["state"]
+                self._begin_starting(live, question=question)
                 self.save_jobs()
             # An answer after the day has passed still finishes this edition under its own date.
             threading.Thread(

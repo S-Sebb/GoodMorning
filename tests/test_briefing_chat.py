@@ -1294,6 +1294,53 @@ class ChatTests(unittest.TestCase):
             sum(action == "session.send" for action, _ in self.chamber.calls), 1
         )
 
+    def test_dispatch_failure_logs_phase_and_status_without_private_text(self):
+        secret = "SUPER_SECRET_DIARY_ENTRY"
+        control = self.chamber.control
+
+        def failing_create(action, **body):
+            if action == "session.create":
+                raise HTTPError(
+                    "http://127.0.0.1/api/session",
+                    503,
+                    f"service_starting {secret}",
+                    None,
+                    None,
+                )
+            return control(action, **body)
+
+        with (
+            patch.object(self.chamber, "control", side_effect=failing_create),
+            self.assertLogs("goodmorning.web.briefing_chat", level="WARNING") as logs,
+        ):
+            self.start(text=secret, chat="c" * 32)
+        output = "\n".join(logs.output)
+        self.assertIn("session.create", output)
+        self.assertIn("HTTPError", output)
+        self.assertIn("status=503", output)
+        self.assertNotIn(secret, output)
+        self.assertEqual(self.chats.get("c" * 32)["state"], "uncertain")
+        self.assertIn("uncertain_since", self.chats.get("c" * 32))
+
+        def failing_send(action, **body):
+            if action == "session.send":
+                raise RuntimeError(f"boom {secret}")
+            return control(action, **body)
+
+        with (
+            patch.object(self.chamber, "control", side_effect=failing_send),
+            self.assertLogs("goodmorning.web.briefing_chat", level="WARNING") as logs,
+        ):
+            self.start(text=secret, chat="d" * 32)
+        output = "\n".join(logs.output)
+        self.assertIn("session.send", output)
+        self.assertIn("RuntimeError", output)
+        self.assertNotIn("status=", output)
+        self.assertNotIn(secret, output)
+        self.assertNotIn("boom", output)
+        self.assertEqual(self.chats.get("d" * 32)["state"], "uncertain")
+        self.assertIn("uncertain_since", self.chats.get("d" * 32))
+
     def test_uncertain_delivery_seen_by_the_engine_continues_without_replay(self):
         self.start()
         self.chats.send(self.id, {"id": "b" * 32, "text": "Yes"})
