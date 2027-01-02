@@ -239,6 +239,11 @@ class ReminderLines:
                 type(error).__name__,
                 status,
             )
+            if isinstance(error, HTTPError):
+                try:
+                    error.close()
+                except Exception:  # noqa: BLE001
+                    pass
             state = "uncertain" if phase == "session.send" else "stopped"
         with self.lock:
             attempt["state"] = state

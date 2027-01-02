@@ -1214,6 +1214,63 @@ class LiveTests(unittest.TestCase):
         self.assertIn("continue.send", logs.output[0])
         self.assertIn("status=503", logs.output[0])
 
+    def test_settle_uncertain_reopens_parked_question_and_checks_stopped_label(self):
+        self.app.preflight = True
+        # Pre-session stopped job should display the stopped label, not "Opening your secretary's desk".
+        no_session = {
+            "id": "5" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+        }
+        self.app.jobs["2026-10-10.gm"] = no_session
+        self.app.save_jobs()
+        status = self.app.status(no_session["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertIn("Preparation stopped", status["label"])
+        self.assertEqual(status["recovery_action"], "restart")
+
+        # Undelivered continuation for a parked question reopens the question and requires prompt_needed copies.
+        prompt_text = "/gm\nBrowser job: " + "6" * 32
+        prompt_hash = hashlib.sha256(prompt_text.strip().encode()).hexdigest()
+        question = {
+            "id": "frm_reopen",
+            "form": {**self.chamber.forms[0], "id": "frm_reopen"},
+            "parked": True,
+            "answer": {"progress": ["unreported"]},
+        }
+        record = {
+            "id": "6" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "session": "ses_fixture",
+            "prompt_hash": prompt_hash,
+            "prompt_needed": 2,
+            "uncertain_question": "frm_reopen",
+            "uncertain_since": time.time() - DELIVERY_GRACE - 10,
+            "questions": [question],
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        real_request = self.chamber.request
+
+        def request(path, body=None, method=None):
+            if path.startswith("/api/session/ses_fixture/message"):
+                # Only 1 prior copy exists in the transcript, not the 2nd send.
+                return {"data": [{"type": "user", "text": prompt_text}]}
+            return real_request(path, body, method)
+
+        self.chamber.request = request
+        self.chamber.forms = []
+        self.chamber.idle()
+        status = self.app.status(record["id"])
+        # Because the parked question was reopened (answer popped), status surfaces it as waiting again!
+        self.assertEqual(status["state"], "waiting")
+        self.assertEqual(status["forms"][0]["id"], "frm_reopen")
+        self.assertNotIn("answer", self.app.job(record["id"])["questions"][0])
+        self.assertNotIn("uncertain_question", self.app.job(record["id"]))
+
     def test_chamber_rejects_remote_origins_and_credentials_in_url(self):
         for url in (
             "https://example.org",

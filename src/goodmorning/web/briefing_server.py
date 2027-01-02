@@ -103,6 +103,10 @@ def _log_dispatch_failure(phase, error):
             type(error).__name__,
             error.code,
         )
+        try:
+            error.close()
+        except Exception:  # noqa: BLE001
+            pass
     else:
         logging.getLogger(__name__).warning(
             "briefing_dispatch_failed phase=%s error=%s",
@@ -830,8 +834,13 @@ class BrowserApp:
                 job.pop("uncertain_since", None)
                 self.save_jobs()
             return
+        prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
         with self.lock:
-            job["prompt_hash"] = hashlib.sha256(prompt.strip().encode()).hexdigest()
+            job["prompt_hash"] = prompt_hash
+            job["prompt_needed"] = (
+                job.get("delivered_hashes", []).count(prompt_hash) + 1
+            )
+            job.pop("uncertain_question", None)
             self.save_jobs()
         try:
             dispatched = self.chamber.control(
@@ -853,7 +862,9 @@ class BrowserApp:
             return
         with self.lock:
             job.update(state="running", running_at=time.time())
+            job.setdefault("delivered_hashes", []).append(prompt_hash)
             job.pop("uncertain_since", None)
+            job.pop("prompt_needed", None)
             self.save_jobs()
 
     def regenerate(self, body):
@@ -1296,8 +1307,16 @@ class BrowserApp:
                     del question["answer"]
                 self.save_jobs()
             return
+        prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
         with self.lock:
-            job["prompt_hash"] = hashlib.sha256(prompt.strip().encode()).hexdigest()
+            job["prompt_hash"] = prompt_hash
+            job["prompt_needed"] = (
+                job.get("delivered_hashes", []).count(prompt_hash) + 1
+            )
+            if question:
+                job["uncertain_question"] = question["id"]
+            else:
+                job.pop("uncertain_question", None)
             self.save_jobs()
         try:
             result = self.chamber.control(
@@ -1311,6 +1330,8 @@ class BrowserApp:
             with self.lock:
                 if unready:
                     job["state"] = previous
+                    job.pop("uncertain_question", None)
+                    job.pop("prompt_needed", None)
                     if question:
                         del question["answer"]
                 else:
@@ -1321,7 +1342,10 @@ class BrowserApp:
         with self.lock:
             job["state"] = "running"
             job["running_at"] = time.time()
+            job.setdefault("delivered_hashes", []).append(prompt_hash)
             job.pop("uncertain_since", None)
+            job.pop("uncertain_question", None)
+            job.pop("prompt_needed", None)
             self.save_jobs()
 
     def job(self, identifier):
@@ -1457,6 +1481,7 @@ class BrowserApp:
                 return
             session = live.get("session")
             prompt_hash = live.get("prompt_hash")
+            needed = live.get("prompt_needed", 1)
             waited = time.time() - live.get("uncertain_since", 0)
         if not session:
             with self.lock:
@@ -1469,6 +1494,8 @@ class BrowserApp:
                     return
                 current["state"] = "stopped"
                 current.pop("uncertain_since", None)
+                current.pop("uncertain_question", None)
+                current.pop("prompt_needed", None)
                 self.save_jobs()
             return
         if not self.chamber:
@@ -1479,12 +1506,15 @@ class BrowserApp:
             )
             entries = page["data"]
             if prompt_hash:
-                delivered = any(
-                    entry.get("type") == "user"
-                    and isinstance(entry.get("text"), str)
-                    and hashlib.sha256(entry["text"].strip().encode()).hexdigest()
-                    == prompt_hash
-                    for entry in entries
+                delivered = (
+                    sum(
+                        entry.get("type") == "user"
+                        and isinstance(entry.get("text"), str)
+                        and hashlib.sha256(entry["text"].strip().encode()).hexdigest()
+                        == prompt_hash
+                        for entry in entries
+                    )
+                    >= needed
                 )
             else:
                 delivered = any(entry.get("type") == "user" for entry in entries)
@@ -1505,11 +1535,20 @@ class BrowserApp:
             ):
                 return
             current.pop("uncertain_since", None)
+            current.pop("prompt_needed", None)
+            pending_question = current.pop("uncertain_question", None)
             if delivered:
                 current["state"] = "running"
                 current["running_at"] = current.get("running_at") or time.time()
+                if prompt_hash:
+                    current.setdefault("delivered_hashes", []).append(prompt_hash)
             else:
                 current["state"] = "stopped"
+                if pending_question:
+                    for entry in current.get("questions", []):
+                        if entry["id"] == pending_question:
+                            entry.pop("answer", None)
+                            break
             self.save_jobs()
 
     def status(self, identifier):
@@ -1745,6 +1784,12 @@ class BrowserApp:
             result.update(
                 state="uncertain",
                 label="The secretary is not connected. Completed preview sections remain readable; ask your administrator to check the conversation.",
+            )
+        elif job["state"] == "stopped":
+            result.update(
+                label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
+                if "replacement" in job
+                else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help."
             )
         if result["state"] == "uncertain":
             result["label"] = (

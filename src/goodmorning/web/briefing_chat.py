@@ -1414,6 +1414,11 @@ class Chats:
                 type(error).__name__,
                 status,
             )
+            if isinstance(error, HTTPError):
+                try:
+                    error.close()
+                except Exception:  # noqa: BLE001
+                    pass
             with self.lock:
                 item = self.items.get(chat_id)
                 if item is None:
