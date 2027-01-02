@@ -1204,6 +1204,7 @@ class Chats:
         return {"chat": chat}
 
     def dispatch(self, chat_id, turn_id, text, first):
+        phase = "prepare"
         try:
             refresh = False
             with self.lock:
@@ -1229,6 +1230,7 @@ class Chats:
                 runtime = self.runtime
                 opening = item.get("opening") if first else None
             if first:
+                phase = "session.create"
                 # A custom title disables the engine's built-in AI title generation.
                 result = self.chamber.control("session.create")
                 session = result["sessionId"]
@@ -1258,14 +1260,18 @@ class Chats:
                     raise ValueError(
                         "Wait for the secretary or answer the pending question"
                     )
+                phase = "relocate"
                 refresh = self.chamber.relocate(session)
             # The secretary agent (.opencode/agents) is denied reading source code and tests.
             # A session keeps the agent last set on it, and chats created before this agent
             # existed run as build, so set it before every turn.
+            phase = "agent"
             self.chamber.request(
                 f"/api/session/{session}/agent", {"agent": "secretary"}
             )
+            phase = "model"
             site_models.apply_to_session(self.chamber, session, chosen)
+            phase = "prepare"
             # Older To-do/Eureka chats continue under the Secretary workflow.
             prompt = (
                 f"/{mode if mode in NEW_MODES else 'secretary'}\nBrowser chat: {chat_id}\nRuntime: {runtime}\n"
@@ -1368,6 +1374,7 @@ class Chats:
                     return
                 turn["prompt_hash"] = hashlib.sha256(prompt.encode()).hexdigest()
                 self.save()
+            phase = "session.send"
             if attachments:
                 # session.send carries text only; files need the prompt API's `files` field.
                 result = self.chamber.request(
@@ -1398,7 +1405,15 @@ class Chats:
                     if entry["id"] == turn_id:
                         entry["accepted"] = time.time()
                 self.save()
-        except Exception:
+        except Exception as error:
+            status = f" status={error.code}" if isinstance(error, HTTPError) else ""
+            logging.getLogger(__name__).warning(
+                "Chat dispatch failed for chat %s during %s: %s%s",
+                chat_id,
+                phase,
+                type(error).__name__,
+                status,
+            )
             with self.lock:
                 item = self.items.get(chat_id)
                 if item is None:
