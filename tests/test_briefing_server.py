@@ -1,8 +1,11 @@
 """Live viewer isolation, date boundaries and agent round-trips, without model calls."""
 
+import hashlib
+import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +24,13 @@ from support import (
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from goodmorning.briefings.briefing_day import briefing_day
-from goodmorning.web.briefing_server import BrowserApp, Chamber, serve_live
+from goodmorning.web.briefing_chat import DELIVERY_GRACE
+from goodmorning.web.briefing_server import (
+    BrowserApp,
+    Chamber,
+    is_engine_unready_error,
+    serve_live,
+)
 
 
 class DayTests(unittest.TestCase):
@@ -816,10 +825,15 @@ class LiveTests(unittest.TestCase):
         )
 
     def test_uncertain_dispatch_never_replays(self):
-        def fail(*args, **kwargs):
-            raise TimeoutError()
+        def control(action, **kwargs):
+            self.chamber.calls.append((action, kwargs))
+            if action == "session.create":
+                return {"sessionId": "ses_fixture"}
+            if action == "session.send":
+                raise TimeoutError("Synthetic private prompt text")
+            return {"sessionStatus": {"type": "busy"}}
 
-        self.chamber.control = fail
+        self.chamber.control = control
         record = {
             "id": "a" * 32,
             "date": "2026-10-10",
@@ -827,9 +841,378 @@ class LiveTests(unittest.TestCase):
             "state": "starting",
         }
         self.app.jobs["2026-10-10.gm"] = record
-        self.app.dispatch(record)
+        with self.assertLogs(
+            "goodmorning.web.briefing_server", level="WARNING"
+        ) as logs:
+            self.app.dispatch(record)
         self.assertEqual(record["state"], "uncertain")
+        self.assertEqual(record["session"], "ses_fixture")
+        self.assertIn("uncertain_since", record)
+        expected_prompt = self.app.generation_prompt(record).strip()
+        self.assertEqual(
+            record["prompt_hash"], hashlib.sha256(expected_prompt.encode()).hexdigest()
+        )
+        self.assertIn("session.send", logs.output[0])
+        self.assertIn("TimeoutError", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
         self.assertEqual(self.app.start("2026-10-10", "gm")["job"], record["id"])
+        self.assertEqual(
+            sum(action == "session.send" for action, _ in self.chamber.calls), 1
+        )
+
+    def test_session_create_failures_stop_without_uncertain(self):
+        self.app.preflight = True
+        for error, expected_status in (
+            (
+                HTTPError(
+                    "http://127.0.0.1/api/session",
+                    503,
+                    "Service Unavailable",
+                    None,
+                    io.BytesIO(b'{"code": "service_starting", "secret": "private"}'),
+                ),
+                "status=503",
+            ),
+            (TimeoutError("Synthetic private timeout"), None),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.app.jobs.clear()
+                self.chamber.calls.clear()
+
+                def control(action, _error=error, **kwargs):
+                    self.chamber.calls.append((action, kwargs))
+                    if action == "session.create":
+                        raise _error
+                    raise AssertionError(action)
+
+                self.chamber.control = control
+                record = {
+                    "id": "b" * 32,
+                    "date": "2026-10-10",
+                    "kind": "gm",
+                    "state": "starting",
+                }
+                self.app.jobs["2026-10-10.gm"] = record
+                with self.assertLogs(
+                    "goodmorning.web.briefing_server", level="WARNING"
+                ) as logs:
+                    self.app.dispatch(record)
+                self.assertEqual(record["state"], "stopped")
+                self.assertIsNone(record.get("session"))
+                self.assertIn("session.create", logs.output[0])
+                self.assertIn(type(error).__name__, logs.output[0])
+                if expected_status:
+                    self.assertIn(expected_status, logs.output[0])
+                if isinstance(error, HTTPError):
+                    error.close()
+                self.assertNotIn("private", logs.output[0])
+                status = self.app.status(record["id"])
+                self.assertEqual(status["state"], "stopped")
+                self.assertEqual(status["recovery_action"], "restart")
+                self.assertTrue(status["regeneratable"])
+
+    def test_apply_to_session_failure_stops_and_allows_resume(self):
+        self.app.preflight = True
+        record = {
+            "id": "c" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        with (
+            patch(
+                "goodmorning.web.briefing_server.site_models.apply_to_session",
+                side_effect=OSError("Synthetic private model failure"),
+            ),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING") as logs,
+        ):
+            self.app.dispatch(record)
+        self.assertEqual(record["state"], "stopped")
+        self.assertEqual(record["session"], "ses_fixture")
+        self.assertIn("apply_to_session", logs.output[0])
+        self.assertIn("OSError", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+        self.chamber.idle()
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertEqual(status["recovery_action"], "resume")
+        self.assertTrue(status["regeneratable"])
+
+    def test_session_send_engine_unready_stops_instead_of_uncertain(self):
+        self.app.preflight = True
+        error = HTTPError(
+            "http://127.0.0.1/api/session/ses_fixture/prompt",
+            503,
+            "Service Unavailable",
+            None,
+            io.BytesIO(b'{"code": "service_starting"}'),
+        )
+
+        def control(action, **kwargs):
+            self.chamber.calls.append((action, kwargs))
+            if action == "session.create":
+                return {"sessionId": "ses_fixture"}
+            if action == "session.send":
+                raise error
+            return {"sessionStatus": {"type": "idle"}}
+
+        self.chamber.control = control
+        record = {
+            "id": "d" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        with (
+            patch.object(
+                self.app, "prepared_prompt", return_value="/gm\nPrepare receipt: {}"
+            ),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING") as logs,
+        ):
+            self.app.dispatch(record)
+        self.assertEqual(record["state"], "stopped")
+        self.assertNotIn("uncertain_since", record)
+        self.assertIn("session.send", logs.output[0])
+        self.assertIn("status=503", logs.output[0])
+        self.chamber.idle()
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertEqual(status["recovery_action"], "resume")
+
+    def test_is_engine_unready_error_handles_edge_cases(self):
+        for code in ("service_starting", "service_stopping", "service_failed"):
+            err = HTTPError(
+                "http://127.0.0.1/x",
+                503,
+                "Service Unavailable",
+                None,
+                io.BytesIO(json.dumps({"code": code}).encode()),
+            )
+            self.assertTrue(is_engine_unready_error(err))
+        # Already consumed / empty / non-JSON / wrong code / non-503 / non-HTTPError.
+        consumed = HTTPError(
+            "http://127.0.0.1/x",
+            503,
+            "Service Unavailable",
+            None,
+            io.BytesIO(b'{"code": "service_starting"}'),
+        )
+        consumed.read()
+        for err in (
+            consumed,
+            HTTPError(
+                "http://127.0.0.1/x",
+                503,
+                "Service Unavailable",
+                None,
+                io.BytesIO(b"not json"),
+            ),
+            HTTPError(
+                "http://127.0.0.1/x",
+                503,
+                "Service Unavailable",
+                None,
+                io.BytesIO(b'{"code": "other"}'),
+            ),
+            HTTPError(
+                "http://127.0.0.1/x",
+                500,
+                "Internal Error",
+                None,
+                io.BytesIO(b'{"code": "service_starting"}'),
+            ),
+            TimeoutError("timeout"),
+        ):
+            self.assertFalse(is_engine_unready_error(err))
+            if isinstance(err, HTTPError):
+                err.close()
+
+    def test_restart_marks_starting_as_uncertain_with_timestamp(self):
+        record = {
+            "id": "e" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+            "session": "ses_fixture",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        before = time.time()
+        restored = BrowserApp(self.root, self.chamber, now=self.app.now)
+        job = restored.job(record["id"])
+        self.assertEqual(job["state"], "uncertain")
+        self.assertGreaterEqual(job["uncertain_since"], before)
+
+    def test_settle_uncertain_without_session_stops_immediately(self):
+        self.app.preflight = True
+        record = {
+            "id": "f" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "uncertain_since": time.time(),
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertEqual(status["recovery_action"], "restart")
+        self.assertTrue(status["regeneratable"])
+        self.assertNotIn("uncertain_since", self.app.job(record["id"]))
+
+    def test_settle_uncertain_reconciles_delivered_prompt_to_running(self):
+        prompt = "/gm\nBrowser job: " + ("1" * 32)
+        record = {
+            "id": "1" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "session": "ses_fixture",
+            "prompt_hash": hashlib.sha256(prompt.strip().encode()).hexdigest(),
+            "uncertain_since": time.time(),
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        self.chamber.forms = []
+        self.chamber.permissions = []
+        self.chamber.busy = True
+        orig_request = self.chamber.request
+
+        def request(path, body=None, method=None):
+            if path.startswith("/api/session/ses_fixture/message"):
+                return {"data": [{"type": "user", "text": prompt + "\n"}]}
+            return orig_request(path, body, method)
+
+        self.chamber.request = request
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "running")
+        job = self.app.job(record["id"])
+        self.assertEqual(job["state"], "running")
+        self.assertNotIn("uncertain_since", job)
+        self.assertIsNotNone(job.get("running_at"))
+        self.assertEqual(
+            sum(action == "session.send" for action, _ in self.chamber.calls), 0
+        )
+
+    def test_settle_uncertain_respects_grace_busy_and_idle(self):
+        self.app.preflight = True
+        prompt = "/gm\nBrowser job: " + ("2" * 32)
+        record = {
+            "id": "2" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "session": "ses_fixture",
+            "prompt_hash": hashlib.sha256(prompt.strip().encode()).hexdigest(),
+            "uncertain_since": time.time(),
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        orig_request = self.chamber.request
+
+        def request(path, body=None, method=None):
+            if path.startswith("/api/session/ses_fixture/message"):
+                return {"data": []}
+            return orig_request(path, body, method)
+
+        self.chamber.request = request
+        self.chamber.idle()
+
+        # Idle, but still inside DELIVERY_GRACE -> stays uncertain.
+        self.assertEqual(self.app.status(record["id"])["state"], "uncertain")
+
+        # Past DELIVERY_GRACE, but session is busy -> stays uncertain.
+        self.chamber.busy = True
+        record["uncertain_since"] = time.time() - DELIVERY_GRACE - 1
+        self.assertEqual(self.app.status(record["id"])["state"], "uncertain")
+
+        # Past DELIVERY_GRACE and idle -> settles to stopped with resume recovery.
+        self.chamber.idle()
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertEqual(status["recovery_action"], "resume")
+        self.assertTrue(status["regeneratable"])
+        self.assertNotIn("uncertain_since", self.app.job(record["id"]))
+
+    def test_settle_uncertain_leaves_job_uncertain_when_engine_unreachable(self):
+        record = {
+            "id": "3" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "session": "ses_fixture",
+            "prompt_hash": "0" * 64,
+            "uncertain_since": time.time() - DELIVERY_GRACE - 10,
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+
+        def fail_request(*args, **kwargs):
+            raise OSError("Engine down")
+
+        self.chamber.request = fail_request
+        self.chamber.pending = fail_request
+        self.assertEqual(self.app.status(record["id"])["state"], "uncertain")
+        self.assertEqual(self.app.job(record["id"])["state"], "uncertain")
+
+    def test_continue_session_logs_pre_send_and_handles_engine_unready(self):
+        question = {
+            "id": "frm_test",
+            "form": self.chamber.forms[0],
+            "parked": True,
+            "answer": {"progress": ["unreported"]},
+        }
+        record = {
+            "id": "4" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+            "session": "ses_fixture",
+            "questions": [question],
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.chamber.idle()
+        with (
+            patch(
+                "goodmorning.web.briefing_server.site_models.apply_to_session",
+                side_effect=OSError("Synthetic private continue failure"),
+            ),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING") as logs,
+        ):
+            self.app.continue_session(record, "waiting", question)
+        self.assertEqual(record["state"], "waiting")
+        self.assertNotIn("answer", question)
+        self.assertIn("continue.prepare", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+
+        question["answer"] = {"progress": ["unreported"]}
+        record["state"] = "starting"
+        error = HTTPError(
+            "http://127.0.0.1/api/session/ses_fixture/prompt",
+            503,
+            "Service Unavailable",
+            None,
+            io.BytesIO(b'{"code": "service_stopping"}'),
+        )
+
+        def control(action, **kwargs):
+            if action == "session.status":
+                return {"sessionStatus": {"type": "idle"}}
+            if action == "session.send":
+                raise error
+            raise AssertionError(action)
+
+        self.chamber.control = control
+        with self.assertLogs(
+            "goodmorning.web.briefing_server", level="WARNING"
+        ) as logs:
+            self.app.continue_session(record, "waiting", question)
+        self.assertEqual(record["state"], "waiting")
+        self.assertNotIn("answer", question)
+        self.assertIn("continue.send", logs.output[0])
+        self.assertIn("status=503", logs.output[0])
 
     def test_chamber_rejects_remote_origins_and_credentials_in_url(self):
         for url in (
