@@ -6,6 +6,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -80,6 +81,156 @@ class SupervisorTests(unittest.TestCase):
         runner.join(30)
         self.assertEqual(result["code"], 0)
         self.assertIsNotNone(self.supervisor.process.poll())
+
+
+class SupervisorReadinessTests(unittest.TestCase):
+    def start_supervisor(self, script, *args, idle=0):
+        temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        fake = root / "fake.py"
+        fake.write_text(textwrap.dedent(script))
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        supervisor = Supervisor(
+            listener,
+            [sys.executable, str(fake), *args],
+            {},
+            "synthetic-password",
+            str(root),
+            idle=idle,
+        )
+        self.addCleanup(supervisor.stop)
+        return root, listener, supervisor
+
+    def get(self, listener, path):
+        import json
+
+        with urlopen(
+            Request(f"http://127.0.0.1:{listener.getsockname()[1]}{path}"),
+            timeout=30,
+        ) as response:
+            return response.status, json.loads(response.read())
+
+    def test_waits_for_api_info_200_before_relaying_clients(self):
+        script = """
+            import base64, json, os, sys
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            state = {'info_probes': 0}
+            ready_after = int(sys.argv[1])
+            port = int(sys.argv[sys.argv.index('--port') + 1])
+            expected = 'Basic ' + base64.b64encode(
+                ('opencode:' + os.environ['OPENCODE_SERVER_PASSWORD']).encode()
+            ).decode()
+            class Handler(BaseHTTPRequestHandler):
+                def reply(self, status, body, headers=()):
+                    data = json.dumps(body).encode()
+                    self.send_response(status)
+                    self.send_header('Content-Type', 'application/json')
+                    for k, v in headers:
+                        self.send_header(k, v)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                def do_GET(self):
+                    if self.path == '/api/info':
+                        if self.headers.get('Authorization') != expected:
+                            return self.reply(401, {'code': 'unauthorized'})
+                        state['info_probes'] += 1
+                        if state['info_probes'] < ready_after:
+                            return self.reply(
+                                503,
+                                {'code': 'service_starting'},
+                                [('Retry-After', '1')],
+                            )
+                        return self.reply(200, {
+                            'version': '2.6.6',
+                            'pid': os.getpid(),
+                            'hostname': '127.0.0.1',
+                            'urls': [f'http://127.0.0.1:{port}'],
+                            'paths': {'home': '/tmp'},
+                            'capabilities': {},
+                        })
+                    if state['info_probes'] < ready_after:
+                        return self.reply(
+                            503,
+                            {'code': 'service_starting'},
+                            [('Retry-After', '1')],
+                        )
+                    if self.path == '/api/session/active':
+                        return self.reply(200, {'data': {}})
+                    return self.reply(
+                        200,
+                        {'password': os.environ['OPENCODE_SERVER_PASSWORD'], 'probes': state['info_probes']},
+                    )
+                def log_message(self, *args): pass
+            HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+        """
+        _, listener, supervisor = self.start_supervisor(script, "5")
+        result = {}
+        runner = threading.Thread(
+            target=lambda: result.setdefault("code", supervisor.run(check=0.1))
+        )
+        runner.start()
+        status, body = self.get(listener, "/doc")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["password"], "synthetic-password")
+        self.assertGreaterEqual(body["probes"], 5)
+        runner.join(30)
+        self.assertEqual(result["code"], 0)
+        self.assertIsNotNone(supervisor.process.poll())
+
+    def test_fails_fast_when_api_info_returns_500(self):
+        script = """
+            import json, sys
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            port = int(sys.argv[sys.argv.index('--port') + 1])
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    data = json.dumps({'code': 'service_failed'}).encode()
+                    self.send_response(500)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                def log_message(self, *args): pass
+            HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+        """
+        _, _, supervisor = self.start_supervisor(script)
+        started = time.monotonic()
+        code = supervisor.run(check=0.1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 1)
+        self.assertLess(elapsed, 5)
+        self.assertIsNotNone(supervisor.process.poll())
+
+    def test_stop_during_wait_ready_exits_promptly(self):
+        script = """
+            import json, sys
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            port = int(sys.argv[sys.argv.index('--port') + 1])
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    data = json.dumps({'code': 'service_starting'}).encode()
+                    self.send_response(503)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Retry-After', '1')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                def log_message(self, *args): pass
+            HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+        """
+        _, _, supervisor = self.start_supervisor(script)
+        timer = threading.Timer(0.2, supervisor.stop)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        code = supervisor.run(check=0.1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 1)
+        self.assertLess(elapsed, 5)
+        self.assertIsNotNone(supervisor.process.poll())
 
 
 class EngineEnvironmentTests(unittest.TestCase):
