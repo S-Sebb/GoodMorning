@@ -1629,11 +1629,14 @@ class BrowserApp:
                 preparing = identifier in self.preparing
         if job["state"] == "superseded":
             return {
+                "id": identifier,
                 "state": "stopped",
                 "progress": 0,
                 "label": "This briefing was replaced. Refresh to open the new edition.",
                 "forms": [],
                 "permissions": [],
+                "date": job["date"],
+                "kind": job["kind"],
             }
         saved = self.source(job["date"], job["kind"]).is_file()
 
@@ -1700,19 +1703,25 @@ class BrowserApp:
             reason = verified()
             if reason != "ready":
                 return {
+                    "id": identifier,
                     "state": "stopped",
                     "progress": 95,
                     "label": mismatch if reason == "foreign" else invalid,
                     "forms": [],
                     "permissions": [],
+                    "date": job["date"],
+                    "kind": job["kind"],
                     "regeneratable": self.preflight and job["date"] == self.today(),
                 }
             return {
+                "id": identifier,
                 "state": "ready",
                 "progress": 100,
                 "label": "Your briefing is ready",
                 "forms": [],
                 "permissions": [],
+                "date": job["date"],
+                "kind": job["kind"],
             }
 
         def complete():
@@ -1744,6 +1753,7 @@ class BrowserApp:
             # Ready at the verified save: the memory tidy and link reply that follow need no wait (#253).
             return complete()
         result = {
+            "id": identifier,
             "state": job["state"],
             "progress": 5,
             "label": "Opening your secretary’s desk",
