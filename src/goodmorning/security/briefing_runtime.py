@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import platform
@@ -130,7 +131,7 @@ class Supervisor:
             self.open += change
             self.last = time.monotonic()
 
-    def wait_ready(self, timeout=30):
+    def wait_ready(self, timeout=18):
         deadline = time.monotonic() + timeout
         while True:
             if self.stopping or self.process.poll() is not None:
@@ -145,9 +146,22 @@ class Supervisor:
                 try:
                     if error.code != 503:
                         return False
+                    raw = error.read(4096)
+                except (OSError, http.client.HTTPException):
+                    raw = b""
                 finally:
                     error.close()
-            except OSError:
+                if raw:
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, TypeError, UnicodeError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("code") in (
+                        "service_failed",
+                        "service_stopping",
+                    ):
+                        return False
+            except (OSError, http.client.HTTPException, ValueError):
                 pass
             if self.stopping or self.process.poll() is not None:
                 return False

@@ -221,6 +221,7 @@ class ReminderLines:
                 site_models.CURRENT.get()
                 or site_models.for_language(attempt["wording"]["language"]),
             )
+            phase = "prepare"
             prompt = self.prompt(attempt["wording"])
             phase = "session.send"
             if (

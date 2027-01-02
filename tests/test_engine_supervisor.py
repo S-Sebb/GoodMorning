@@ -204,6 +204,31 @@ class SupervisorReadinessTests(unittest.TestCase):
         self.assertLess(elapsed, 5)
         self.assertIsNotNone(supervisor.process.poll())
 
+    def test_fails_fast_when_api_info_returns_503_service_stopping(self):
+        script = """
+            import json, sys
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            port = int(sys.argv[sys.argv.index('--port') + 1])
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    data = json.dumps({'code': 'service_stopping'}).encode()
+                    self.send_response(503)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Retry-After', '1')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                def log_message(self, *args): pass
+            HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+        """
+        _, _, supervisor = self.start_supervisor(script)
+        started = time.monotonic()
+        code = supervisor.run(check=0.1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 1)
+        self.assertLess(elapsed, 5)
+        self.assertIsNotNone(supervisor.process.poll())
+
     def test_stop_during_wait_ready_exits_promptly(self):
         script = """
             import json, sys

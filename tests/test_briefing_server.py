@@ -1270,6 +1270,132 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(status["forms"][0]["id"], "frm_reopen")
         self.assertNotIn("answer", self.app.job(record["id"])["questions"][0])
         self.assertNotIn("uncertain_question", self.app.job(record["id"]))
+        self.assertEqual(self.app.job(record["id"])["state"], "running")
+        from goodmorning.web import activity
+
+        self.assertEqual(
+            activity.snapshot(self.app, "job", record["id"])["state"], "waiting"
+        )
+
+    def test_stopped_job_stays_stopped_when_status_engine_probes_fail(self):
+        self.app.preflight = True
+        record = {
+            "id": "7" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+            "language": "en",
+            "model": "default",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        with (
+            patch(
+                "goodmorning.web.briefing_server.site_models.apply_to_session",
+                side_effect=OSError("Engine unavailable during model switch"),
+            ),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING"),
+        ):
+            self.app.dispatch(record)
+        self.assertEqual(record["state"], "stopped")
+        self.assertIsNotNone(record.get("session"))
+
+        def fail_probe(*args, **kwargs):
+            raise OSError("Engine still unreachable")
+
+        self.chamber.pending = fail_probe
+        self.chamber.control = fail_probe
+        status = self.app.status(record["id"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertIn("Preparation stopped", status["label"])
+        self.assertEqual(status["recovery_action"], "resume")
+        self.assertTrue(status["regeneratable"])
+
+    def test_restart_during_reply_continuation_reopens_parked_question(self):
+        from goodmorning.web import activity
+
+        self.app.preflight = True
+        initial_prompt = "/gm\nBrowser job: " + "8" * 32
+        initial_hash = hashlib.sha256(initial_prompt.strip().encode()).hexdigest()
+        question_form = {**self.chamber.forms[0], "id": "frm_parked"}
+        record = {
+            "id": "8" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "running",
+            "session": "ses_fixture",
+            "delivered_hashes": [initial_hash],
+            "questions": [{"id": "frm_parked", "form": question_form, "parked": True}],
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+        self.chamber.forms = []
+
+        # User submits answer, persisting starting + pending_send=False + uncertain_question,
+        # then the viewer restarts BEFORE continue_session() prepares or sends anything.
+        with patch("goodmorning.web.briefing_server.threading.Thread"):
+            self.app.reply(
+                record["id"],
+                "form",
+                "frm_parked",
+                {"answer": {"progress": ["unreported"]}},
+            )
+        saved = self.app.job(record["id"])
+        self.assertEqual(saved["state"], "starting")
+        self.assertIs(saved["pending_send"], False)
+        self.assertEqual(saved["uncertain_question"], "frm_parked")
+
+        # Simulate restart: BrowserApp.__init__ turns starting -> uncertain.
+        restored = BrowserApp(self.root, self.chamber, now=self.app.now, preflight=True)
+        self.assertEqual(restored.job(record["id"])["state"], "uncertain")
+
+        # Even though the engine transcript contains the previous prompt, status() settles
+        # via pending_send=False without mistaking the previous prompt for the new answer.
+        real_request = self.chamber.request
+
+        def request(path, body=None, method=None):
+            if path.startswith("/api/session/ses_fixture/message"):
+                return {"data": [{"type": "user", "text": initial_prompt}]}
+            return real_request(path, body, method)
+
+        self.chamber.request = request
+        self.chamber.idle()
+        status = restored.status(record["id"])
+        self.assertEqual(status["state"], "waiting")
+        self.assertEqual(status["forms"][0]["id"], "frm_parked")
+        self.assertEqual(restored.job(record["id"])["state"], "running")
+        self.assertNotIn("answer", restored.job(record["id"])["questions"][0])
+        self.assertEqual(
+            activity.snapshot(restored, "job", record["id"])["state"], "waiting"
+        )
+
+    def test_settle_uncertain_ignores_stale_attempt_nonce(self):
+        record = {
+            "id": "9" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "uncertain",
+            "session": "ses_fixture",
+            "prompt_hash": "a" * 64,
+            "pending_send": True,
+            "dispatch_nonce": "attempt_old",
+            "uncertain_since": time.time() - DELIVERY_GRACE - 10,
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+
+        def mutate_nonce(path, body=None, method=None):
+            if path.startswith("/api/session/ses_fixture/message"):
+                # A newer attempt replaced dispatch_nonce while this probe was in flight.
+                record["dispatch_nonce"] = "attempt_new"
+                return {"data": []}
+            return {"data": {}}
+
+        self.chamber.request = mutate_nonce
+        self.chamber.idle()
+        self.app.settle_uncertain(record["id"])
+        self.assertEqual(record["state"], "uncertain")
+        self.assertEqual(record["dispatch_nonce"], "attempt_new")
 
     def test_chamber_rejects_remote_origins_and_credentials_in_url(self):
         for url in (
