@@ -1454,6 +1454,43 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(record["state"], "uncertain")
         self.assertEqual(record["dispatch_nonce"], "attempt_new")
 
+    def test_status_and_edition_json_include_job_id_for_recovery_and_regenerate(self):
+        from goodmorning.web import ui_json
+
+        self.app.preflight = True
+        record = {
+            "id": "e" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "stopped",
+            "language": "en",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        self.app.save_jobs()
+
+        status = self.app.status(record["id"])
+        self.assertEqual(status["id"], record["id"])
+        self.assertEqual(status["recovery_action"], "restart")
+        self.assertTrue(status["regeneratable"])
+
+        edition = ui_json.edition_json(self.app, "2026-10-10", "gm")
+        self.assertEqual(edition["job"], record["id"])
+        self.assertEqual(edition["status"]["id"], record["id"])
+        self.assertEqual(edition["status"]["recovery_action"], "restart")
+
+        # Superseded and ready/corrupted complete statuses also include id/date/kind.
+        superseded = {
+            "id": "f" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "superseded",
+        }
+        self.app.jobs["2026-10-10.gm." + superseded["id"]] = superseded
+        sup_status = self.app.status(superseded["id"])
+        self.assertEqual(sup_status["id"], superseded["id"])
+        self.assertEqual(sup_status["date"], "2026-10-10")
+        self.assertEqual(sup_status["kind"], "gm")
+
     def test_chamber_rejects_remote_origins_and_credentials_in_url(self):
         for url in (
             "https://example.org",

@@ -1373,7 +1373,7 @@ def edition_json(app, date, kind):
         "prepared_at": prepared_at,
         "prepared_time": prepared_time,
         "week_days": _week_days(app, date, kind, valid_dates=valid_dates, today=today),
-        "status": job_status,
+        "status": {"id": job_id, **job_status} if job_status else None,
         "checkin": checkin,
         "document": doc_payload,
     }
