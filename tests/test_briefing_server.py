@@ -1301,7 +1301,7 @@ class LiveTests(unittest.TestCase):
         self.assertIsNotNone(record.get("session"))
 
         def fail_probe(*args, **kwargs):
-            raise OSError("Engine still unreachable")
+            raise AssertionError("status() must not probe the engine for a stopped job")
 
         self.chamber.pending = fail_probe
         self.chamber.control = fail_probe
@@ -1310,6 +1310,63 @@ class LiveTests(unittest.TestCase):
         self.assertIn("Preparation stopped", status["label"])
         self.assertEqual(status["recovery_action"], "resume")
         self.assertTrue(status["regeneratable"])
+
+    def test_pre_send_save_jobs_failure_restores_definite_state_without_sending(self):
+        # 1. dispatch(): OSError persisting prompt_hash stops cleanly without calling session.send.
+        record = {
+            "id": "a" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+            "language": "en",
+        }
+        self.app.jobs["2026-10-10.gm"] = record
+        real_save = self.app.save_jobs
+        calls = {"n": 0}
+
+        def fail_second_save():
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise OSError("Disk full before send")
+            real_save()
+
+        with (
+            patch.object(self.app, "save_jobs", side_effect=fail_second_save),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING") as logs,
+        ):
+            self.app.dispatch(record)
+        self.assertEqual(record["state"], "stopped")
+        self.assertFalse(self.chamber.sent.is_set())
+        self.assertIn("session.prepare_save", logs.output[0])
+
+        # 2. continue_session(): OSError persisting prompt_hash restores previous state and reopens question.
+        question = {
+            "id": "frm_save",
+            "form": {**self.chamber.forms[0], "id": "frm_save"},
+            "parked": True,
+            "answer": {"progress": ["unreported"]},
+        }
+        cont = {
+            "id": "b" * 32,
+            "date": "2026-10-10",
+            "kind": "gm",
+            "state": "starting",
+            "session": "ses_fixture",
+            "questions": [question],
+        }
+        self.app.jobs["2026-10-10.gm"] = cont
+        self.chamber.idle()
+        with (
+            patch.object(
+                self.app, "save_jobs", side_effect=OSError("Disk full before continue")
+            ),
+            self.assertLogs("goodmorning.web.briefing_server", level="WARNING") as logs,
+        ):
+            self.app.continue_session(cont, "running", question)
+        self.assertEqual(cont["state"], "running")
+        self.assertNotIn("answer", question)
+        self.assertFalse(self.chamber.sent.is_set())
+        self.assertIn("continue.prepare", logs.output[0])
 
     def test_restart_during_reply_continuation_reopens_parked_question(self):
         from goodmorning.web import activity

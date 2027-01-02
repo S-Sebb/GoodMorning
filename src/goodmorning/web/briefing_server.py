@@ -863,15 +863,26 @@ class BrowserApp:
                 self.save_jobs()
             return
         prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
-        with self.lock:
-            job["prompt_hash"] = prompt_hash
-            job["prompt_needed"] = (
-                job.get("delivered_hashes", []).count(prompt_hash) + 1
-            )
-            job["pending_send"] = True
-            job.setdefault("dispatch_nonce", secrets.token_hex(8))
-            job.pop("uncertain_question", None)
-            self.save_jobs()
+        try:
+            with self.lock:
+                job["prompt_hash"] = prompt_hash
+                job["prompt_needed"] = (
+                    job.get("delivered_hashes", []).count(prompt_hash) + 1
+                )
+                job["pending_send"] = True
+                job.setdefault("dispatch_nonce", secrets.token_hex(8))
+                job.pop("uncertain_question", None)
+                self.save_jobs()
+        except OSError as error:
+            _log_dispatch_failure("session.prepare_save", error)
+            with self.lock:
+                job["state"] = "stopped"
+                self._clear_dispatch_tracking(job)
+                try:
+                    self.save_jobs()
+                except OSError:
+                    pass
+            return
         try:
             dispatched = self.chamber.control(
                 "session.send", sessionId=session, prompt=prompt
@@ -1332,6 +1343,19 @@ class BrowserApp:
                 if question
                 else ""
             )
+            prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
+            with self.lock:
+                job["prompt_hash"] = prompt_hash
+                job["prompt_needed"] = (
+                    job.get("delivered_hashes", []).count(prompt_hash) + 1
+                )
+                job["pending_send"] = True
+                job.setdefault("dispatch_nonce", secrets.token_hex(8))
+                if question:
+                    job["uncertain_question"] = question["id"]
+                else:
+                    job.pop("uncertain_question", None)
+                self.save_jobs()
         except Exception as error:  # noqa: BLE001
             # Nothing was sent, so this is not an uncertain dispatch: the question waits for the user again.
             _log_dispatch_failure("continue.prepare", error)
@@ -1340,21 +1364,11 @@ class BrowserApp:
                 self._clear_dispatch_tracking(job)
                 if question:
                     question.pop("answer", None)
-                self.save_jobs()
+                try:
+                    self.save_jobs()
+                except OSError:
+                    pass
             return
-        prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
-        with self.lock:
-            job["prompt_hash"] = prompt_hash
-            job["prompt_needed"] = (
-                job.get("delivered_hashes", []).count(prompt_hash) + 1
-            )
-            job["pending_send"] = True
-            job.setdefault("dispatch_nonce", secrets.token_hex(8))
-            if question:
-                job["uncertain_question"] = question["id"]
-            else:
-                job.pop("uncertain_question", None)
-            self.save_jobs()
         try:
             result = self.chamber.control(
                 "session.send", sessionId=job["session"], prompt=prompt
@@ -1779,7 +1793,7 @@ class BrowserApp:
         result.update(self.activity(identifier, checkpoint, job["kind"]) or {})
         if job.get("running_at"):
             result["elapsed"] = max(0, int(time.time() - job["running_at"]))
-        if job.get("session") and self.chamber:
+        if job.get("session") and self.chamber and job["state"] != "stopped":
             try:
                 forms, permissions = self.chamber.pending(job["session"])
                 self.park(identifier, job["session"], forms)
@@ -1803,54 +1817,32 @@ class BrowserApp:
                         error.close()
                     except Exception:  # noqa: BLE001
                         pass
-                if job["state"] == "stopped":
-                    # A definitively stopped job has no running work; never revert it to uncertain.
+                result.update(
+                    state="uncertain",
+                    label="The secretary connection is unavailable. Completed preview sections remain readable; ask your administrator to check the conversation.",
+                )
+                return result
+            result.update(forms=forms, permissions=permissions)
+            if forms or permissions:
+                result.update(state="waiting", label="Your secretary needs your answer")
+                if job["state"] not in ("starting", "uncertain"):
+                    result["reservation_required"] = False
+            elif state == "idle" and job["state"] == "running":
+                reason = verified() if saved else "invalid"
+                if reason == "ready":
+                    return complete()  # Saved just after this poll's first check.
+                else:
+                    replacement = "replacement" in job
                     result.update(
                         state="stopped",
                         label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                        if "replacement" in job
+                        if replacement
+                        else mismatch
+                        if reason == "foreign"
+                        else invalid
+                        if saved
                         else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help.",
                     )
-                else:
-                    result.update(
-                        state="uncertain",
-                        label="The secretary connection is unavailable. Completed preview sections remain readable; ask your administrator to check the conversation.",
-                    )
-                    return result
-            else:
-                result.update(forms=forms, permissions=permissions)
-                if forms or permissions:
-                    result.update(
-                        state="waiting", label="Your secretary needs your answer"
-                    )
-                    if job["state"] not in ("starting", "uncertain"):
-                        result["reservation_required"] = False
-                else:
-                    if state == "idle" and job["state"] == "running":
-                        reason = verified() if saved else "invalid"
-                        if reason == "ready":
-                            return (
-                                complete()
-                            )  # Saved just after this poll's first check.
-                        else:
-                            replacement = "replacement" in job
-                            result.update(
-                                state="stopped",
-                                label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                                if replacement
-                                else mismatch
-                                if reason == "foreign"
-                                else invalid
-                                if saved
-                                else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help.",
-                            )
-                    elif state == "idle" and job["state"] == "stopped":
-                        # Code's prepare failed before anything was sent to this session.
-                        result.update(
-                            label="Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                            if "replacement" in job
-                            else "Preparation stopped before an edition was saved. Continue the conversation, or ask your administrator for help."
-                        )
         elif job.get("session") and job["state"] != "stopped":
             result.update(
                 state="uncertain",
